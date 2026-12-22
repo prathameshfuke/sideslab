@@ -70,7 +70,8 @@ private struct ApprovalCard: View {
     @State private var isReady = false
 
     var body: some View {
-        let isLong = ask.text.count > 280 || ask.text.filter { $0 == "\n" }.count > 6
+        // About 34 characters fit on a line, and 7 lines fit in the box.
+        let isLong = ask.text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { $0 + max(1, ($1.count + 33) / 34) } > 7
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Allow \(ask.tool)?").font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
