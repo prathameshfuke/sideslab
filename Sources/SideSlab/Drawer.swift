@@ -233,10 +233,8 @@ final class Drawer: NSObject, ObservableObject {
         let changed = open.target != target
         open.target = target
         wide.target = target
-        // Closing never bounces, or the notch would peek back out.
         let style = prefs.motion
-        open.tune(stiffness: style.stiffness, ratio: target == 0 ? 1 : style.dampingRatio)
-        wide.tune(stiffness: style.stiffness * 0.7, ratio: target == 0 ? 1 : min(1, style.dampingRatio + 0.06))
+        style.tune(open: &open, wide: &wide, closing: target == 0)
         tall.tune(stiffness: style.stiffness, ratio: max(0.7, style.dampingRatio))
         escapeKey = target == 1 ? (escapeKey ?? HotKey.escape { [weak self] in self?.close() }) : nil
         animate()

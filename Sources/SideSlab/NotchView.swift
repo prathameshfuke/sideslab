@@ -66,7 +66,8 @@ struct NotchView: View {
             }
             .padding(.top, drawer.topInset)
             .frame(width: Self.width, height: height)
-            .scaleEffect(0.9 + 0.1 * shown, anchor: drawer.side.anchor)
+            // Shrinks with the notch as it gathers, instead of being cut off by it.
+            .scaleEffect(0.82 + 0.18 * min(shown, max(0, drawer.pose.spread)), anchor: drawer.side.anchor)
             .offset(drawer.side.outward(by: (1 - shown) * 26))
             .blur(radius: (1 - shown) * 9)
             .opacity(shown) }

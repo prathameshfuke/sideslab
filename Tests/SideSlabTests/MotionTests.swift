@@ -24,6 +24,23 @@ final class MotionTests: XCTestCase {
         }
     }
 
+    func testClosingGathersFirstAndReachesTheEdgeWithSpeed() {
+        for style in MotionStyle.allCases {
+            var open = Spring(1), wide = Spring(1), frames = 0
+            open.target = 0
+            wide.target = 0
+            style.tune(open: &open, wide: &wide, closing: true)
+            while open.value > 0.002, frames < 600 {
+                _ = open.step(1.0 / 120, tolerance: 0.001)
+                _ = wide.step(1.0 / 120, tolerance: 0.001)
+                frames += 1
+                if (0.2...0.7).contains(open.value) { XCTAssertLessThan(wide.value, open.value, "\(style)") }
+            }
+            XCTAssertLessThan(frames, 50, "\(style) should close in about 0.4 seconds")
+            XCTAssertLessThan(open.velocity, -1, "\(style) shouldn't creep in")
+        }
+    }
+
     func testSpringSurvivesAStalledFrame() {
         var spring = Spring(0)
         spring.target = 1
