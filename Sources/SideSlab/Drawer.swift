@@ -20,21 +20,33 @@ final class EdgePanel: NSPanel {
     override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
 }
 
-/// Owns the windows, the swipe and the spring. The views only read from it.
+/// Owns the windows, the swipe and the springs. The views only read from it.
 @MainActor
 final class Drawer: NSObject, ObservableObject {
     @Published private(set) var progress: CGFloat = 0
-    @Published private(set) var height: CGFloat = Tab.claude.height
-    @Published private(set) var tab: Tab = .claude
+    @Published private(set) var spread: CGFloat = 0
+    @Published private(set) var height: CGFloat
+    @Published private(set) var tab: Tab
+    /// 1 when the last tab change went right, -1 when it went left.
+    @Published private(set) var direction: CGFloat = 1
     @Published private(set) var side: Side
     @Published private(set) var topInset: CGFloat = 0
+    /// False when another app owns the chosen shortcut.
+    @Published private(set) var shortcutWorks = true
 
+    /// Called when the notch opens, closes or changes tab.
+    var onChange: ((_ isOpen: Bool, _ tab: Tab) -> Void)?
+    var isOpen: Bool { open.target == 1 }
+
+    private let prefs = Prefs.shared
     private let panel = EdgePanel()
-    /// Invisible sliver on the screen edge. It receives the opening swipe, so no permission is needed.
-    private let strip = EdgePanel()
+    /// Invisible slivers on the screen edges. They receive the opening swipe, so no permission is needed.
+    private var strips: [EdgePanel] = []
+    private var screen: NSScreen?
 
     private var open = Spring(0)
-    private var tall = Spring(Tab.claude.height)
+    private var wide = Spring(0)
+    private var tall: Spring
     private var link: CADisplayLink?
     private var lastFrame: CFTimeInterval = 0
     private var nextSide: Side?
@@ -47,105 +59,175 @@ final class Drawer: NSObject, ObservableObject {
     private var swallowMomentum = false
     private var swipeVelocity: CGFloat = 0
     private var lastSwipe: TimeInterval = 0
+    private var wasPastHalf = false
 
-    override init() {
-        side = Side(rawValue: UserDefaults.standard.string(forKey: "side") ?? "") ?? .left
+    private var isTracking: Bool {
+        if case .tracking = gesture { return true }
+        return false
+    }
+
+    init(content: (Drawer) -> some View) {
+        let first = Prefs.shared.tabs.first ?? .claude
+        tab = first
+        height = first.height
+        tall = Spring(first.height)
+        side = Prefs.shared.side
         super.init()
 
-        let host = NSHostingView(rootView: NotchView(drawer: self))
+        let host = NSHostingView(rootView: content(self))
         host.sizingOptions = []
         host.safeAreaRegions = []
         panel.contentView = host
-        // Setting this explicitly makes a fully clear window receive events.
-        strip.ignoresMouseEvents = false
 
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
             guard let self else { return event }
             return MainActor.assumeIsolated { self.handle(event) } ? nil : event
         } as Any)
+        monitors.append(NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return MainActor.assumeIsolated { self.handleKey(event) } ? nil : event
+        } as Any)
         monitors.append(NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated { self?.close() }
         } as Any)
         NotificationCenter.default.addObserver(
-            self, selector: #selector(place), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+            self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
 
-        toggleKey = HotKey(.toggle) { [weak self] in self?.toggle() }
-        place()
-        strip.orderFrontRegardless()
+        applyShortcut()
+        screensChanged()
     }
 
     // MARK: Actions
 
     func show(focus: Bool = false) {
         nextSide = nil
+        if progress == 0 { place(on: Self.pointerScreen) }
         settle(1)
         if focus { panel.makeKeyAndOrderFront(nil) }
     }
 
     func close() {
-        guard open.target != 0 || progress > 0 else { return }
+        guard isOpen || progress > 0 else { return }
         settle(0)
     }
 
-    func toggle() { open.target == 1 ? close() : show(focus: true) }
+    func toggle() { isOpen ? close() : show(focus: true) }
 
     func select(_ tab: Tab) {
-        self.tab = tab
+        guard tab != self.tab else { return }
+        direction = tab.rawValue > self.tab.rawValue ? 1 : -1
+        withAnimation(Self.reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.38, bounce: 0.18)) {
+            self.tab = tab
+        }
         tall.target = tab.height
         animate()
+        onChange?(isOpen, tab)
     }
 
-    func move(to side: Side) {
-        guard side != self.side else { return }
-        nextSide = side
+    /// Moves to the side in settings, closing on the old one first.
+    func applySide() {
+        guard prefs.side != side else { return }
+        nextSide = prefs.side
         settle(0)
+    }
+
+    func applyShortcut() {
+        // Release the old one first, or re-registering the same keys fails.
+        toggleKey = nil
+        guard prefs.shortcut != .none else { shortcutWorks = true; return }
+        toggleKey = HotKey(prefs.shortcut) { [weak self] in self?.toggle() }
+        shortcutWorks = toggleKey != nil
+    }
+
+    /// Lets the recorder see the current shortcut instead of triggering it.
+    func pauseShortcut() { toggleKey = nil }
+
+    func applyTabs() {
+        if !prefs.tabs.contains(tab), let first = prefs.tabs.first { select(first) }
     }
 
     // MARK: Layout
 
-    @objc private func place() {
-        // ponytail: primary display only, one strip per NSScreen when multi-monitor matters.
-        guard let screen = NSScreen.screens.first else { return }
+    private static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    private static var pointerScreen: NSScreen? {
+        NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.screens.first
+    }
+
+    @objc private func screensChanged() {
+        strips.forEach { $0.orderOut(nil) }
+        strips = NSScreen.screens.compactMap { screen in
+            // An edge shared with another display would trap clicks between the two.
+            let outside = Self.stripFrame(side, screen.frame).offsetBy(
+                dx: side == .left ? -4 : side == .right ? 4 : 0, dy: side == .top ? 4 : side == .bottom ? -4 : 0)
+            guard !NSScreen.screens.contains(where: { $0 !== screen && $0.frame.intersects(outside) }) else { return nil }
+            let strip = EdgePanel()
+            // Setting this explicitly makes a fully clear window receive events.
+            strip.ignoresMouseEvents = false
+            strip.setFrame(Self.stripFrame(side, screen.frame), display: false)
+            strip.orderFrontRegardless()
+            return strip
+        }
+        place(on: screen.flatMap { NSScreen.screens.contains($0) ? $0 : nil } ?? NSScreen.screens.first)
+    }
+
+    private static func stripFrame(_ side: Side, _ f: CGRect) -> CGRect {
+        let reach = side.isVertical ? f.height * 0.6 : NotchView.width
+        switch side {
+        case .left: return CGRect(x: f.minX, y: f.midY - reach / 2, width: 3, height: reach)
+        case .right: return CGRect(x: f.maxX - 3, y: f.midY - reach / 2, width: 3, height: reach)
+        case .top: return CGRect(x: f.midX - reach / 2, y: f.maxY - 3, width: reach, height: 3)
+        case .bottom: return CGRect(x: f.midX - reach / 2, y: f.minY, width: reach, height: 3)
+        }
+    }
+
+    private func place(on screen: NSScreen?) {
+        guard let screen else { return }
+        self.screen = screen
         let f = screen.frame
         topInset = side == .top ? screen.safeAreaInsets.top : 0
-        let spare: CGFloat = 24 // room for spring overshoot
-        let ears = NotchShape.ear * 2 + 4
+        let spare: CGFloat = 70 // room for the bounciest overshoot
         let w = NotchView.width, h = Tab.maxHeight + topInset
-
         switch side {
         case .left, .right:
-            let size = CGSize(width: w + spare, height: h + ears)
+            let size = CGSize(width: w + spare, height: h + spare)
             let x = side == .left ? f.minX : f.maxX - size.width
             panel.setFrame(CGRect(origin: CGPoint(x: x, y: f.midY - size.height / 2), size: size), display: true)
-            let reach = f.height * 0.6
-            strip.setFrame(CGRect(x: side == .left ? f.minX : f.maxX - 3, y: f.midY - reach / 2, width: 3, height: reach), display: true)
         case .top, .bottom:
-            let size = CGSize(width: w + ears, height: h + spare)
+            let size = CGSize(width: w + spare, height: h + spare)
             let y = side == .top ? f.maxY - size.height : screen.visibleFrame.minY
             panel.setFrame(CGRect(origin: CGPoint(x: f.midX - size.width / 2, y: y), size: size), display: true)
-            strip.setFrame(CGRect(x: f.midX - w / 2, y: side == .top ? f.maxY - 3 : f.minY, width: w, height: 3), display: true)
         }
     }
 
     // MARK: Animation
 
     private func settle(_ target: CGFloat) {
+        let changed = open.target != target
         open.target = target
-        escapeKey = target == 1 ? (escapeKey ?? HotKey(.escape) { [weak self] in self?.close() }) : nil
+        wide.target = target
+        // Closing never bounces, or the notch would peek back out.
+        let style = prefs.motion
+        open.tune(stiffness: style.stiffness, ratio: target == 0 ? 1 : style.dampingRatio)
+        wide.tune(stiffness: style.stiffness * 0.7, ratio: target == 0 ? 1 : min(1, style.dampingRatio + 0.06))
+        tall.tune(stiffness: style.stiffness, ratio: max(0.7, style.dampingRatio))
+        escapeKey = target == 1 ? (escapeKey ?? HotKey.escape { [weak self] in self?.close() }) : nil
         animate()
+        if changed { onChange?(target == 1, tab) }
     }
 
     private func animate() {
-        if open.target == 1 { panel.orderFrontRegardless() }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if isOpen || isTracking { panel.orderFrontRegardless() }
+        if Self.reduceMotion, !isTracking {
             open.snap(to: open.target)
+            wide.snap(to: wide.target)
             tall.snap(to: tall.target)
             publish()
             finish()
             return
         }
         guard link == nil else { return }
-        guard progress > 0 || open.target > 0 else {
+        guard progress > 0 || isOpen || isTracking else {
             tall.snap(to: tall.target)
             publish()
             finish()
@@ -153,46 +235,73 @@ final class Drawer: NSObject, ObservableObject {
         }
         lastFrame = 0
         link = panel.contentView?.displayLink(target: self, selector: #selector(frame(_:)))
+        link?.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         link?.add(to: .main, forMode: .common)
     }
 
     @objc private func frame(_ link: CADisplayLink) {
         let dt = lastFrame == 0 ? 1.0 / 120 : link.timestamp - lastFrame
         lastFrame = link.timestamp
-        var openDone = true
-        if case .tracking = gesture {} else { openDone = open.step(dt, tolerance: 0.001) }
+        var done = true
+        if isTracking {
+            wide.target = min(1, open.value)
+            done = false
+        } else {
+            done = open.step(dt, tolerance: 0.001)
+            if open.target == 0, open.value <= 0.002 {
+                open.snap(to: 0)
+                wide.snap(to: 0)
+                done = true
+            }
+        }
+        let wideDone = wide.step(dt, tolerance: 0.001)
         let tallDone = tall.step(dt, tolerance: 0.1)
         publish()
-        if openDone && tallDone { finish() }
+        if done && wideDone && tallDone { finish() }
     }
 
     private func publish() {
         progress = open.value
+        spread = wide.value
         height = tall.value
     }
 
     private func finish() {
         link?.invalidate()
         link = nil
-        guard case .tracking = gesture else {
-            guard open.target == 0 else { return }
-            panel.orderOut(nil)
-            if let side = nextSide {
-                nextSide = nil
-                self.side = side
-                UserDefaults.standard.set(side.rawValue, forKey: "side")
-                place()
-                settle(1)
-            }
-            return
+        guard !isTracking, open.target == 0 else { return }
+        panel.orderOut(nil)
+        if let side = nextSide {
+            nextSide = nil
+            self.side = side
+            screensChanged()
+            settle(1)
         }
+    }
+
+    // MARK: Keyboard
+
+    /// Number keys and arrows change tabs, unless someone is typing in the notch.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard event.window === panel, !(panel.firstResponder is NSTextView),
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
+        let tabs = prefs.tabs
+        if let n = Int(event.charactersIgnoringModifiers ?? ""), tabs.indices.contains(n - 1) {
+            select(tabs[n - 1])
+            return true
+        }
+        guard event.keyCode == 123 || event.keyCode == 124, let i = tabs.firstIndex(of: tab) else { return false }
+        let next = i + (event.keyCode == 124 ? 1 : -1)
+        if tabs.indices.contains(next) { select(tabs[next]) }
+        return true
     }
 
     // MARK: Swipe
 
     /// Returns true when the event belongs to the notch and nothing else should see it.
     private func handle(_ event: NSEvent) -> Bool {
-        guard event.window === strip || event.window === panel, event.hasPreciseScrollingDeltas else { return false }
+        let strip = strips.first { $0 === event.window }
+        guard strip != nil || event.window === panel, event.hasPreciseScrollingDeltas else { return false }
         if !event.momentumPhase.isEmpty { return swallowMomentum }
 
         // Undo natural scrolling so the numbers describe the fingers, not the content.
@@ -202,11 +311,11 @@ final class Drawer: NSObject, ObservableObject {
         if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
             gesture = .undecided(0, 0)
             swallowMomentum = false
+            if strip != nil, progress == 0 { place(on: Self.pointerScreen) }
         }
         if event.phase.contains(.began) || event.phase.contains(.changed) { track(dx, dy, at: event.timestamp) }
         if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
-            let wasTracking: Bool
-            if case .tracking = gesture { wasTracking = true } else { wasTracking = false }
+            let wasTracking = isTracking
             gesture = .none
             if wasTracking {
                 // Fingers that rested before lifting carry no speed.
@@ -215,8 +324,7 @@ final class Drawer: NSObject, ObservableObject {
             }
             return wasTracking
         }
-        if case .tracking = gesture { return true }
-        return false
+        return isTracking
     }
 
     private func track(_ dx: CGFloat, _ dy: CGFloat, at time: TimeInterval) {
@@ -227,15 +335,18 @@ final class Drawer: NSObject, ObservableObject {
             let x = x + dx, y = y + dy
             let along = side.isVertical ? abs(x) : abs(y), across = side.isVertical ? abs(y) : abs(x)
             guard max(along, across) > 3 else { gesture = .undecided(x, y); return }
-            guard along > across else { gesture = .rejected; return }
+            // From the top or bottom, an open notch is closed by Escape or a click outside, so lists can still scroll.
+            guard along > across, side.isVertical || !isOpen || Swipe.opening(side, dx: x, dy: y) < 0 && !tab.scrolls
+            else { gesture = .rejected; return }
             gesture = .tracking
             swallowMomentum = true
             nextSide = nil
             open.velocity = 0
             swipeVelocity = 0
             lastSwipe = time
-            panel.orderFrontRegardless()
+            wasPastHalf = open.value > 0.5
             drag(by: Swipe.opening(side, dx: x, dy: y))
+            animate()
         case .tracking:
             let moved = Swipe.opening(side, dx: dx, dy: dy)
             let dt = max(time - lastSwipe, 1.0 / 240)
@@ -246,10 +357,16 @@ final class Drawer: NSObject, ObservableObject {
     }
 
     /// Finger distance for a full open.
-    private var travel: CGFloat { (side.isVertical ? NotchView.width : height + topInset) * 0.7 }
+    private var travel: CGFloat {
+        (side.isVertical ? NotchView.width : height + topInset) * 0.7 / min(2, max(0.5, prefs.sensitivity))
+    }
 
     private func drag(by distance: CGFloat) {
         open.value = Swipe.drag(open.value, by: distance / travel)
-        publish()
+        let pastHalf = open.value > 0.5
+        if pastHalf != wasPastHalf {
+            wasPastHalf = pastHalf
+            if prefs.haptics { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
+        }
     }
 }

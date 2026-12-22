@@ -1,0 +1,276 @@
+import ServiceManagement
+import SwiftUI
+
+struct SettingsView: View {
+    let model: AppModel
+
+    var body: some View {
+        TabView {
+            GeneralSettings(model: model).tabItem { Label("General", systemImage: "gearshape") }
+            TabSettings(model: model).tabItem { Label("Tabs", systemImage: "square.grid.2x2") }
+            GitHubSettings(model: model, store: model.github).tabItem { Label("GitHub", systemImage: "arrow.triangle.branch") }
+            AlertSettings().tabItem { Label("Alerts", systemImage: "bell") }
+        }
+        .formStyle(.grouped)
+        .frame(width: 480, height: 460)
+    }
+}
+
+private struct GeneralSettings: View {
+    let model: AppModel
+    @ObservedObject private var prefs = Prefs.shared
+    @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
+    @StateObject private var updates = Updates()
+
+    var body: some View {
+        Form {
+            Section("Open SideSlab") {
+                if let drawer = model.drawer { ShortcutRow(drawer: drawer) }
+                Picker("Screen side", selection: $prefs.side) {
+                    ForEach(Side.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                .onChange(of: prefs.side) { model.drawer?.applySide() }
+                LabeledContent("Swipe") {
+                    Text("Move to the \(prefs.side.rawValue) edge, then swipe in with two fingers")
+                }
+                Slider(value: $prefs.sensitivity, in: 0.5...2) { Text("Swipe sensitivity") } minimumValueLabel: { Text("Low") } maximumValueLabel: { Text("High") }
+                Toggle("Tap feedback while swiping", isOn: $prefs.haptics)
+            }
+            Section("Animation") {
+                Picker("Style", selection: $prefs.motion) {
+                    ForEach(MotionStyle.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Button("Preview") { model.drawer?.toggle() }
+            }
+            Section {
+                Toggle("Open at login", isOn: $opensAtLogin)
+                    .onChange(of: opensAtLogin) { _, on in
+                        guard on != (SMAppService.mainApp.status == .enabled) else { return }
+                        do { on ? try SMAppService.mainApp.register() : try SMAppService.mainApp.unregister() } catch {
+                            opensAtLogin = !on
+                            Notifier.explain("Couldn't change this", "Move SideSlab to your Applications folder, then try again.")
+                        }
+                    }
+                LabeledContent("Version \(Updates.current)") {
+                    if let link = updates.download { Button("Download update") { NSWorkspace.shared.open(link) } } else {
+                        Button(updates.message) { Task { await updates.check() } }
+                    }
+                }
+                Button("Quit SideSlab") { NSApp.terminate(nil) }
+            }
+        }
+    }
+}
+
+private struct ShortcutRow: View {
+    @ObservedObject var drawer: Drawer
+    @ObservedObject private var prefs = Prefs.shared
+    @State private var monitor: Any?
+    @State private var hint: String?
+
+    var body: some View {
+        LabeledContent {
+            HStack {
+                Button(monitor == nil ? prefs.shortcut.display : "Type a shortcut…") { monitor == nil ? record() : stop() }
+                    .frame(minWidth: 120)
+                    .accessibilityLabel("Keyboard shortcut, \(prefs.shortcut.display)")
+                if prefs.shortcut != .none, monitor == nil {
+                    Button { save(.none) } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove shortcut")
+                }
+                if prefs.shortcut != .standard, monitor == nil { Button("Reset") { save(.standard) } }
+            }
+        } label: {
+            Text("Keyboard shortcut")
+            if let hint { Text(hint) } else if !drawer.shortcutWorks {
+                Text("Another app is using this shortcut. Pick a different one.")
+            }
+        }
+        .onDisappear(perform: stop)
+    }
+
+    private func record() {
+        hint = "Press Esc to cancel."
+        drawer.pauseShortcut()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            if event.keyCode == 53 { stop() } else if let shortcut = Shortcut(event: event) {
+                save(shortcut)
+            } else {
+                hint = "Include Control, Option or Command."
+            }
+            return nil
+        }
+    }
+
+    private func save(_ shortcut: Shortcut) {
+        prefs.shortcut = shortcut
+        stop()
+        drawer.applyShortcut()
+    }
+
+    private func stop() {
+        guard let monitor else { return }
+        NSEvent.removeMonitor(monitor)
+        self.monitor = nil
+        hint = nil
+        drawer.applyShortcut()
+    }
+}
+
+private struct TabSettings: View {
+    let model: AppModel
+    @ObservedObject private var prefs = Prefs.shared
+    @State private var showsLimits = StatusLine.isOn
+
+    var body: some View {
+        Form {
+            Section("Show these tabs") {
+                ForEach(Tab.allCases) { tab in
+                    Toggle(isOn: Binding(get: { !prefs.isHidden(tab) }, set: { prefs.set(tab, hidden: !$0); model.drawer?.applyTabs() })) {
+                        Label(tab.title, systemImage: tab.symbol)
+                    }
+                    .disabled(prefs.tabs == [tab])
+                }
+            }
+            Section("Claude") {
+                Toggle(isOn: $showsLimits) {
+                    Text("Show usage limits")
+                    Text("Adds a status line to Claude Code's settings, after backing them up.")
+                }
+                .onChange(of: showsLimits) { _, on in
+                    guard on != StatusLine.isOn else { return }
+                    model.claude.setLimits(on: on)
+                    showsLimits = StatusLine.isOn
+                }
+            }
+            Section("Focus timer") {
+                Stepper("Focus for \(prefs.focusMinutes) minutes", value: $prefs.focusMinutes, in: 5...120, step: 5)
+                Stepper("Break for \(prefs.breakMinutes) minutes", value: $prefs.breakMinutes, in: 1...60)
+            }
+            Section("Clipboard") {
+                Toggle("Keep recent text", isOn: $prefs.clipboardOn).onChange(of: prefs.clipboardOn) { model.clipboard.apply() }
+                Stepper("Remember \(prefs.clipboardLimit) items", value: $prefs.clipboardLimit, in: 5...100, step: 5)
+                    .onChange(of: prefs.clipboardLimit) { model.clipboard.apply() }
+            }
+        }
+    }
+}
+
+private struct GitHubSettings: View {
+    let model: AppModel
+    @ObservedObject var store: GitHubStore
+    @ObservedObject private var prefs = Prefs.shared
+    @State private var accounts: [String] = []
+    @State private var newRepo = ""
+
+    var body: some View {
+        Form {
+            Section("Account") {
+                if accounts.isEmpty {
+                    Text("Install GitHub's gh tool and run gh auth login in Terminal. SideSlab uses that login and never saves your token.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("Signed in as", selection: Binding(
+                        get: { accounts.contains(prefs.githubAccount) ? prefs.githubAccount : accounts[0] },
+                        set: { prefs.githubAccount = $0; reload() })) {
+                        ForEach(accounts, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+            }
+            Section("Builds") {
+                Toggle("Watch my recently updated repos", isOn: $prefs.autoRepos).onChange(of: prefs.autoRepos) { reload() }
+                if !prefs.autoRepos {
+                    ForEach(Array(Set(store.choices + prefs.repos)).sorted(), id: \.self) { repo in
+                        Toggle(repo, isOn: Binding(get: { prefs.repos.contains(repo) }, set: { on in
+                            prefs.repos = on ? prefs.repos + [repo] : prefs.repos.filter { $0 != repo }
+                            refresh()
+                        }))
+                    }
+                    HStack {
+                        TextField("Add a repo", text: $newRepo, prompt: Text("owner/name")).onSubmit(add)
+                        Button("Add", action: add).disabled(!isRepoName)
+                    }
+                }
+            }
+            Section("Code folders") {
+                ForEach(prefs.folders, id: \.self) { folder in
+                    LabeledContent((folder as NSString).abbreviatingWithTildeInPath) {
+                        Button("Remove") { prefs.folders.removeAll { $0 == folder } }
+                    }
+                }
+                Button("Add folder…", action: addFolder)
+            }
+        }
+        .task {
+            accounts = await GitHubStore.accounts()
+            await store.loadChoices()
+        }
+    }
+
+    private var isRepoName: Bool { newRepo.wholeMatch(of: #/[\w.-]+/[\w.-]+/#) != nil }
+
+    private func add() {
+        guard isRepoName else { return }
+        if !prefs.repos.contains(newRepo) { prefs.repos.append(newRepo) }
+        newRepo = ""
+        refresh()
+    }
+
+    private func addFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        prefs.folders += panel.urls.map(\.path).filter { !prefs.folders.contains($0) }
+        Task { await model.local.refresh() }
+    }
+
+    private func reload() {
+        store.forget()
+        refresh()
+        Task { await store.loadChoices() }
+    }
+
+    private func refresh() { Task { await store.refresh(olderThan: 0) } }
+}
+
+private struct AlertSettings: View {
+    @ObservedObject private var prefs = Prefs.shared
+
+    var body: some View {
+        Form {
+            Section("Notify me when") {
+                Toggle("A build fails", isOn: $prefs.alertBuilds)
+                Toggle("An agent needs me", isOn: $prefs.alertAgents)
+                Toggle("A focus session or break ends", isOn: $prefs.alertTimer)
+            }
+            Section {
+                Text("Builds are checked every 2 minutes and agents every 30 seconds while these are on.").foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+@MainActor
+private final class Updates: ObservableObject {
+    @Published var message = "Check for updates"
+    @Published var download: URL?
+
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
+
+    func check() async {
+        struct Release: Decodable { var tag_name: String }
+        message = "Checking…"
+        let url = URL(string: "https://api.github.com/repos/prathameshfuke/sideslab/releases/latest")!
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let release = try? JSONDecoder().decode(Release.self, from: data) else { message = "Couldn't check. Try again"; return }
+        let latest = release.tag_name.trimmingCharacters(in: .letters)
+        if latest.compare(Self.current, options: .numeric) == .orderedDescending {
+            download = URL(string: "https://github.com/prathameshfuke/sideslab/releases/latest/download/SideSlab.dmg")
+        } else {
+            message = "You're up to date"
+        }
+    }
+}

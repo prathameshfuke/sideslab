@@ -19,6 +19,8 @@ enum Side: String, CaseIterable {
 struct NotchShape: Shape {
     var side: Side
     var progress: CGFloat
+    /// How far the notch has widened along the edge. Trails `progress` so it opens like a drop.
+    var spread: CGFloat
     var length: CGFloat
     var depth: CGFloat
 
@@ -28,9 +30,11 @@ struct NotchShape: Shape {
         let p = max(0, progress)
         guard p > 0.001 else { return Path() }
         let d = depth * p
-        let l = length * (0.35 + 0.65 * min(1, p)) / 2
+        let l = max(8, length * (0.3 + 0.7 * max(0, spread)) / 2)
         let e = min(Self.ear, d / 2)
-        let r = min(26, d / 2, l)
+        // Corners start early and bend late, like the corners of Apple hardware.
+        let k = min(38, d / 2, l)
+        let c = k * 0.3
 
         // u runs along the edge from its middle, w runs inward from the edge.
         func at(_ u: CGFloat, _ w: CGFloat) -> CGPoint {
@@ -45,10 +49,10 @@ struct NotchShape: Shape {
         var path = Path()
         path.move(to: at(-l - e, 0))
         path.addQuadCurve(to: at(-l, e), control: at(-l, 0))
-        path.addLine(to: at(-l, d - r))
-        path.addQuadCurve(to: at(-l + r, d), control: at(-l, d))
-        path.addLine(to: at(l - r, d))
-        path.addQuadCurve(to: at(l, d - r), control: at(l, d))
+        path.addLine(to: at(-l, d - k))
+        path.addCurve(to: at(-l + k, d), control1: at(-l, d - c), control2: at(-l + c, d))
+        path.addLine(to: at(l - k, d))
+        path.addCurve(to: at(l, d - k), control1: at(l - c, d), control2: at(l, d - c))
         path.addLine(to: at(l, e))
         path.addQuadCurve(to: at(l + e, 0), control: at(l, 0))
         path.closeSubpath()

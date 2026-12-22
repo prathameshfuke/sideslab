@@ -1,0 +1,43 @@
+import Foundation
+
+/// Runs the command-line tools the tabs read from.
+enum Shell {
+    struct Failure: Error { let status: Int32 }
+
+    // Apps opened from Finder get a bare PATH, so look where these tools are usually installed.
+    private static let folders = [
+        NSHomeDirectory() + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin",
+        NSHomeDirectory() + "/.claude/local", "/usr/bin", "/bin", "/usr/sbin",
+    ]
+
+    static func find(_ tool: String) -> String? {
+        folders.map { $0 + "/" + tool }.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    static func run(_ path: String, _ arguments: [String], timeout: TimeInterval = 15) async throws -> String {
+        try await withCheckedThrowingContinuation { done in
+            DispatchQueue.global(qos: .utility).async {
+                let process = Process(), pipe = Pipe()
+                process.executableURL = URL(fileURLWithPath: path)
+                process.arguments = arguments
+                var environment = ProcessInfo.processInfo.environment
+                environment["PATH"] = folders.joined(separator: ":")
+                environment["GIT_OPTIONAL_LOCKS"] = "0"
+                process.environment = environment
+                process.standardOutput = pipe
+                process.standardError = FileHandle.nullDevice
+                process.standardInput = FileHandle.nullDevice
+                do { try process.run() } catch { return done.resume(throwing: error) }
+                let kill = DispatchWorkItem { process.terminate() }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: kill)
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                kill.cancel()
+                guard process.terminationStatus == 0 else {
+                    return done.resume(throwing: Failure(status: process.terminationStatus))
+                }
+                done.resume(returning: String(decoding: data, as: UTF8.self))
+            }
+        }
+    }
+}

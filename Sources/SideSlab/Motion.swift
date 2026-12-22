@@ -5,8 +5,8 @@ struct Spring {
     var value: CGFloat
     var velocity: CGFloat = 0
     var target: CGFloat
-    var stiffness: CGFloat = 230
-    var damping: CGFloat = 23
+    var stiffness: CGFloat = 260
+    var damping: CGFloat = 24
 
     init(_ value: CGFloat) {
         self.value = value
@@ -28,6 +28,12 @@ struct Spring {
             return true
         }
         return false
+    }
+
+    /// `ratio` 1 stops dead on the target, lower values overshoot.
+    mutating func tune(stiffness: CGFloat, ratio: CGFloat) {
+        self.stiffness = stiffness
+        damping = 2 * ratio * stiffness.squareRoot()
     }
 
     mutating func snap(to x: CGFloat) {

@@ -12,6 +12,18 @@ final class MotionTests: XCTestCase {
         XCTAssertLessThan(frames, 120, "should come to rest within a second")
     }
 
+    func testEveryMotionStyleSettlesWithoutLeavingThePanel() {
+        for style in MotionStyle.allCases {
+            var spring = Spring(0), peak: CGFloat = 0, frames = 0
+            spring.tune(stiffness: style.stiffness, ratio: style.dampingRatio)
+            spring.target = 1
+            while !spring.step(1.0 / 120, tolerance: 0.001), frames < 600 { peak = max(peak, spring.value); frames += 1 }
+            XCTAssertLessThan(frames, 180, "\(style)")
+            // The window leaves 70 points of room beyond the 320 point notch.
+            XCTAssertLessThan((peak - 1) * NotchView.width, 70, "\(style)")
+        }
+    }
+
     func testSpringSurvivesAStalledFrame() {
         var spring = Spring(0)
         spring.target = 1
@@ -42,7 +54,7 @@ final class MotionTests: XCTestCase {
     func testShapeTouchesItsOwnEdge() {
         let rect = CGRect(x: 0, y: 0, width: 400, height: 400)
         for side in Side.allCases {
-            let box = NotchShape(side: side, progress: 1, length: 200, depth: 150).path(in: rect).boundingRect
+            let box = NotchShape(side: side, progress: 1, spread: 1, length: 200, depth: 150).path(in: rect).boundingRect
             switch side {
             case .left: XCTAssertEqual(box.minX, 0); XCTAssertEqual(box.maxX, 150, accuracy: 0.5)
             case .right: XCTAssertEqual(box.maxX, 400); XCTAssertEqual(box.minX, 250, accuracy: 0.5)
@@ -54,6 +66,6 @@ final class MotionTests: XCTestCase {
 
     func testClosedShapeIsEmpty() {
         let rect = CGRect(x: 0, y: 0, width: 400, height: 400)
-        XCTAssert(NotchShape(side: .left, progress: 0, length: 200, depth: 150).path(in: rect).isEmpty)
+        XCTAssert(NotchShape(side: .left, progress: 0, spread: 0, length: 200, depth: 150).path(in: rect).isEmpty)
     }
 }

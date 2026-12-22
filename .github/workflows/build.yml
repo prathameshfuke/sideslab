@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     tags: ["v*"]
   pull_request:
 
@@ -18,20 +18,24 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: swift test
 
   build:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build universal app
         run: |
           swift build -c release --arch arm64 --arch x86_64
           bin="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
           app=dist/SideSlab.app
-          mkdir -p "$app/Contents/MacOS"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          swiftc -parse-as-library Packaging/artwork.swift Sources/SideSlab/NotchShape.swift -o artwork
+          ./artwork art
+          iconutil -c icns art/SideSlab.iconset -o "$app/Contents/Resources/SideSlab.icns"
+          tiffutil -cathidpicheck art/background.png art/background@2x.png -out art/background.tiff
           cp "$bin/SideSlab" "$app/Contents/MacOS/"
           cp Resources/Info.plist "$app/Contents/"
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -44,10 +48,16 @@ jobs:
           cd dist
           ditto -c -k --keepParent SideSlab.app SideSlab.zip
           shasum -a 256 SideSlab.zip > SideSlab.zip.sha256
-      - uses: actions/upload-artifact@v4
+          cd ..
+          pipx run --spec dmgbuild==2.0.0 dmgbuild -s Packaging/dmg.py -D app=dist/SideSlab.app \
+            -D background=art/background.tiff -D icon=dist/SideSlab.app/Contents/Resources/SideSlab.icns SideSlab dist/SideSlab.dmg
+          hdiutil verify -quiet dist/SideSlab.dmg
+      - uses: actions/upload-artifact@v7
         with:
           name: SideSlab
-          path: dist/SideSlab.zip*
+          path: |
+            dist/SideSlab.dmg
+            dist/SideSlab.zip*
           if-no-files-found: error
 
   release:
@@ -57,10 +67,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: SideSlab
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" SideSlab.zip SideSlab.zip.sha256 --repo "$GITHUB_REPOSITORY" --title "SideSlab $GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" SideSlab.dmg SideSlab.zip SideSlab.zip.sha256 --repo "$GITHUB_REPOSITORY" --title "SideSlab $GITHUB_REF_NAME" --generate-notes

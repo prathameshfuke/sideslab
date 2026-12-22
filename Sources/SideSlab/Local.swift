@@ -1,0 +1,100 @@
+import Foundation
+
+struct LocalRepo: Identifiable, Equatable {
+    var path: String
+    var changed = 0
+    var ahead = 0
+    var hasUpstream = false
+
+    var id: String { path }
+    var name: String { (path as NSString).lastPathComponent }
+    var needsWork: Bool { changed > 0 || ahead > 0 }
+
+    var detail: String {
+        [ahead > 0 ? "\(ahead) to push" : nil, changed > 0 ? "\(changed) changed" : nil]
+            .compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// Reads `git status --porcelain=v2 --branch`.
+    init(path: String, status: String) {
+        self.path = path
+        for line in status.split(separator: "\n") {
+            if line.hasPrefix("# branch.ab +") {
+                hasUpstream = true
+                ahead = Int(line.dropFirst(13).prefix { $0.isNumber }) ?? 0
+            } else if !line.hasPrefix("#") {
+                changed += 1
+            }
+        }
+    }
+}
+
+struct Port: Identifiable, Equatable {
+    var number: Int
+    var process: String
+    var id: Int { number }
+
+    private static let system: Set<String> = ["ControlCe", "ControlCenter", "rapportd", "sharingd", "identityservicesd"]
+
+    /// Reads `lsof -F cn`, where c lines name the process and n lines its addresses.
+    static func parse(_ text: String) -> [Port] {
+        var process = "", found: [Int: Port] = [:]
+        for line in text.split(separator: "\n") {
+            if line.hasPrefix("c") { process = String(line.dropFirst()) }
+            guard line.hasPrefix("n"), let number = line.split(separator: ":").last.flatMap({ Int($0) }),
+                  number >= 1024, number < 49152, !system.contains(process) else { continue }
+            found[number] = Port(number: number, process: process)
+        }
+        return found.values.sorted { $0.number < $1.number }
+    }
+}
+
+@MainActor
+final class LocalStore: ObservableObject {
+    @Published private(set) var repos: [LocalRepo] = []
+    @Published private(set) var ports: [Port] = []
+    private var loading = false
+
+    func refresh() async {
+        guard !loading else { return }
+        loading = true
+        defer { loading = false }
+        async let listening = Shell.run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fcn"])
+        let folders = Prefs.shared.folders
+        let paths = await Task.detached(priority: .utility) { Self.find(in: folders) }.value
+        let found = await withTaskGroup(of: LocalRepo?.self) { group in
+            // ponytail: capped at 60 repos, raise it if someone keeps more under one folder.
+            var waiting = paths.prefix(60).makeIterator()
+            for _ in 0..<6 { if let path = waiting.next() { group.addTask { await Self.status(path) } } }
+            var all: [LocalRepo] = []
+            for await repo in group {
+                if let repo { all.append(repo) }
+                if let path = waiting.next() { group.addTask { await Self.status(path) } }
+            }
+            return all
+        }
+        repos = found.filter(\.needsWork).sorted { ($1.ahead, $0.name) < ($0.ahead, $1.name) }
+        ports = Port.parse((try? await listening) ?? "")
+    }
+
+    /// The folder itself, its children and their children.
+    private nonisolated static func find(in folders: [String]) -> [String] {
+        let files = FileManager.default
+        func children(_ path: String) -> [String] {
+            ((try? files.contentsOfDirectory(atPath: path)) ?? [])
+                .filter { !$0.hasPrefix(".") && $0 != "node_modules" }.map { path + "/" + $0 }
+        }
+        func isRepo(_ path: String) -> Bool { files.fileExists(atPath: path + "/.git") }
+        return folders.flatMap { folder -> [String] in
+            if isRepo(folder) { return [folder] }
+            return children(folder).flatMap { isRepo($0) ? [$0] : children($0).filter(isRepo) }
+        }
+    }
+
+    private nonisolated static func status(_ path: String) async -> LocalRepo? {
+        // A repo's own config can name a program to run here, so switch that off.
+        guard let git = Shell.find("git"), let text = try? await Shell.run(
+            git, ["-c", "core.fsmonitor=false", "-C", path, "status", "--porcelain=v2", "--branch"]) else { return nil }
+        return LocalRepo(path: path, status: text)
+    }
+}

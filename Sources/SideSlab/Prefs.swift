@@ -1,0 +1,79 @@
+import SwiftUI
+
+enum MotionStyle: String, CaseIterable {
+    case smooth, fluid, bouncy
+
+    var stiffness: CGFloat {
+        switch self {
+        case .smooth: return 210
+        case .fluid: return 260
+        case .bouncy: return 290
+        }
+    }
+
+    /// 1 stops without overshoot, lower values bounce more.
+    var dampingRatio: CGFloat {
+        switch self {
+        case .smooth: return 1
+        case .fluid: return 0.74
+        case .bouncy: return 0.52
+        }
+    }
+}
+
+/// Every setting, stored in UserDefaults under the property's key.
+@MainActor
+final class Prefs: ObservableObject {
+    static let shared = Prefs()
+
+    @AppStorage("side") var side: Side = .left
+    @AppStorage("shortcut") var shortcut: Shortcut = .standard
+    @AppStorage("motion") var motion: MotionStyle = .fluid
+    @AppStorage("sensitivity") var sensitivity = 1.0
+    @AppStorage("haptics") var haptics = true
+    @AppStorage("hiddenTabs") private var hiddenTabs = ""
+
+    @AppStorage("githubAccount") var githubAccount = ""
+    @AppStorage("autoRepos") var autoRepos = true
+    @AppStorage("repos") private var repoText = ""
+    @AppStorage("codeFolders") private var folderText = Prefs.defaultFolders
+
+    @AppStorage("alertBuilds") var alertBuilds = true
+    @AppStorage("alertAgents") var alertAgents = true
+    @AppStorage("alertTimer") var alertTimer = true
+
+    @AppStorage("focusMinutes") var focusMinutes = 25
+    @AppStorage("breakMinutes") var breakMinutes = 5
+    @AppStorage("note") var note = ""
+    @AppStorage("clipboardOn") var clipboardOn = false
+    @AppStorage("clipboardLimit") var clipboardLimit = 20
+
+    var tabs: [Tab] { Tab.allCases.filter { !isHidden($0) } }
+
+    func isHidden(_ tab: Tab) -> Bool { hiddenTabs.split(separator: ",").contains(Substring(tab.key)) }
+
+    func set(_ tab: Tab, hidden: Bool) {
+        // Keep at least one tab, or the notch opens empty.
+        if hidden, tabs.count <= 1 { return }
+        var keys = Set(hiddenTabs.split(separator: ",").map(String.init))
+        if hidden { keys.insert(tab.key) } else { keys.remove(tab.key) }
+        hiddenTabs = keys.sorted().joined(separator: ",")
+    }
+
+    var repos: [String] {
+        get { repoText.split(separator: "\n").map(String.init) }
+        set { repoText = newValue.joined(separator: "\n") }
+    }
+
+    var folders: [String] {
+        get { folderText.split(separator: "\n").map(String.init) }
+        set { folderText = newValue.joined(separator: "\n") }
+    }
+
+    private static var defaultFolders: String {
+        ["projects", "Developer", "code", "dev", "src", "repos"]
+            .map { NSHomeDirectory() + "/" + $0 }
+            .filter { FileManager.default.fileExists(atPath: $0) }
+            .joined(separator: "\n")
+    }
+}
