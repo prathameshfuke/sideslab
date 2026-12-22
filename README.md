@@ -128,7 +128,7 @@ It has to be the Mac app, because Spotify's web player can't be controlled. If m
 SideSlab has no account, server or tracking.
 
 - **It contacts** GitHub for your builds, pull requests, notifications and updates, and Spotify for cover art. Claude usage comes from asking Claude Code on your Mac.
-- **Approvals** are off until you turn them on, which adds a hook to `~/.claude/settings.json`. Requests stay on your Mac, and nothing is ever approved without your click.
+- **Approvals** are off until you turn them on, which adds a hook to `~/.claude/settings.json`. Turning them off removes it, so do that before you uninstall. Requests stay on your Mac, and nothing is ever approved without your click.
 - **It only reads** from GitHub. Your GitHub login is held in memory and never saved.
 - **Extra Claude accounts** are signed in and stored by Claude Code itself.
 - **Clipboard history** is off until you turn it on. It stays in memory, clears when you quit, and skips what password managers mark as private.
