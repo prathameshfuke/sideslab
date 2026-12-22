@@ -16,6 +16,7 @@ final class AppModel {
     let shelf = ShelfStore()
     let mac = MacStore()
     let find = FindStore()
+    private(set) lazy var expander = Expander(clipboard)
     private(set) var drawer: Drawer?
 
     private var settings: NSWindow?
@@ -34,14 +35,9 @@ final class AppModel {
         }
         drawer.onDrop = { [weak self] in self?.shelf.add($0) ?? false }
         find.model = self
-        drawer.onFind = { [weak self] key in
-            switch key {
-            case .up: self?.find.move(-1)
-            case .down: self?.find.move(1)
-            case .run: self?.find.run()
-            case .other: self?.find.run(other: true)
-            }
-        }
+        drawer.onFind = { [weak self] in self?.find.handle($0) ?? false }
+        drawer.onBack = { [weak self] in self?.find.back() ?? false }
+        drawer.onCommand = { [weak self] in self?.find.run(id: $0) }
         claude.onNeed = { [weak self] in self?.slideOut() }
         claude.asking = { [weak self] in Set(self?.approvals.waiting.map(\.session) ?? []) }
         approvals.onAsk = { [weak self] ask in
@@ -50,6 +46,7 @@ final class AppModel {
         }
         if Approvals.isOn { approvals.start() }
         clipboard.apply()
+        expander.apply()
 
         let tick = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
@@ -89,7 +86,9 @@ final class AppModel {
     private func tidy() {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            if self?.drawer?.isOpen == false { malloc_zone_pressure_relief(nil, 0) }
+            guard self?.drawer?.isOpen == false else { return }
+            self?.find.leave()
+            malloc_zone_pressure_relief(nil, 0)
         }
     }
 

@@ -5,9 +5,9 @@ enum MotionStyle: String, CaseIterable {
 
     var stiffness: CGFloat {
         switch self {
-        case .smooth: return 210
-        case .fluid: return 260
-        case .bouncy: return 290
+        case .smooth: return 380
+        case .fluid: return 480
+        case .bouncy: return 520
         }
     }
 
@@ -41,6 +41,13 @@ final class Prefs: ObservableObject {
     @AppStorage("side") var side: Side = .left
     @AppStorage("shortcut") var shortcut: Shortcut = .standard
     @AppStorage("findShortcut") var findShortcut: Shortcut = .find
+    @AppStorage("windowGap") var windowGap = 0
+    @AppStorage("expands") var expands = false
+    @AppStorage("favorites") private var favoriteText = ""
+    @AppStorage("aliases") private var aliasText = ""
+    @AppStorage("commandKeys") private var commandKeyText = ""
+    @AppStorage("pins") private var pinText = ""
+    @AppStorage("blockedApps") private var blockedText = ""
     @AppStorage("windowKeys") var windowKeys = false
     @AppStorage("saved") private var savedText = ""
     @AppStorage("motion") var motion: MotionStyle = .fluid
@@ -106,6 +113,20 @@ final class Prefs: ObservableObject {
         get { savedText.isEmpty ? Saved.starters : (try? JSONDecoder().decode([Saved].self, from: Data(savedText.utf8))) ?? [] }
         set { if let data = try? JSONEncoder().encode(newValue) { savedText = String(decoding: data, as: UTF8.self) } }
     }
+
+    /// Commands kept at the top of Find, by id.
+    var favorites: [String] { get { Self.read(favoriteText) ?? [] } set { favoriteText = Self.write(newValue) } }
+    /// Short names for commands, by id.
+    var aliases: [String: String] { get { Self.read(aliasText) ?? [:] } set { aliasText = Self.write(newValue) } }
+    /// Shortcuts for commands, by id.
+    var commandKeys: [String: String] { get { Self.read(commandKeyText) ?? [:] } set { commandKeyText = Self.write(newValue) } }
+    /// Pinned clipboard text.
+    var pins: [String] { get { Self.read(pinText) ?? [] } set { pinText = Self.write(newValue) } }
+    /// Apps hidden during a focus session, by bundle id.
+    var blocked: [String] { get { Self.read(blockedText) ?? [] } set { blockedText = Self.write(newValue) } }
+
+    private static func read<T: Decodable>(_ text: String) -> T? { try? JSONDecoder().decode(T.self, from: Data(text.utf8)) }
+    private static func write(_ value: some Encodable) -> String { (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "" }
 
     var folders: [String] {
         get { folderText.split(separator: "\n").map(String.init) }

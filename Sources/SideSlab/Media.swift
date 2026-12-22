@@ -1,8 +1,9 @@
 import AppKit
+import ScriptingBridge
 
 @MainActor
 final class MusicStore: ObservableObject {
-    struct Track: Equatable {
+    struct Track: Equatable, Sendable {
         var title: String
         var artist: String
         var isPlaying: Bool
@@ -19,34 +20,29 @@ final class MusicStore: ObservableObject {
             return min(1, max(0, (position + (isPlaying ? now.timeIntervalSince(read) : 0)) / length))
         }
 
-        /// One per line: state, title, artist, position in seconds, length, then album, shuffle, repeat and cover if known.
-        init?(_ text: String, lengthInMilliseconds: Bool, read: Date = .now) {
-            let lines = text.components(separatedBy: "\n")
-            guard lines.count >= 5 else { return nil }
-            // AppleScript writes decimals with the user's own separator.
-            func number(_ s: String) -> Double { Double(s.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")) ?? 0 }
-            isPlaying = lines[0] == "playing"
-            title = lines[1]
-            artist = lines[2]
-            position = number(lines[3])
-            length = number(lines[4]) / (lengthInMilliseconds ? 1000 : 1)
-            self.read = read
-            guard lines.count >= 9 else { return }
-            album = lines[5]
-            shuffles = lines[6] == "true"
-            repeats = lines[7] == "true"
-            art = URL(string: lines[8]).flatMap { $0.scheme == "https" ? $0 : nil }
+        /// The same track after pressing play or pause, so the button answers before the player does.
+        func toggled(at now: Date) -> Track {
+            var next = self
+            next.position = progress(at: now) * length
+            next.read = now
+            next.isPlaying.toggle()
+            return next
         }
     }
 
-    enum Status: Equatable { case closed, blocked, stopped, playing(Track) }
+    enum Status: Equatable, Sendable { case closed, blocked, stopped, playing(Track) }
+    enum Action { case playPause, next, previous, seek(TimeInterval), shuffle(Bool), repeats(Bool) }
 
-    static let spotify = "com.spotify.client", appleMusic = "com.apple.Music"
+    nonisolated static let spotify = "com.spotify.client", appleMusic = "com.apple.Music"
 
     @Published private(set) var status = Status.closed
     @Published private(set) var cover: NSImage?
     private var coverURL: URL?
     private var player: String?
+    /// Goes up with every click, so an answer from before it can't undo what you just did.
+    private var clicks = 0
+    private var reading = false
+    private let remote = Remote()
 
     init() {
         for name in ["com.spotify.client.PlaybackStateChanged", "com.apple.Music.playerInfo"] {
@@ -65,17 +61,22 @@ final class MusicStore: ObservableObject {
     }
 
     func refresh() async {
-        // Only talk to a player that's already open, because a script would launch it.
+        guard !reading else { return }
+        reading = true
+        defer { reading = false }
+        // Only talk to a player that's already open, because asking would launch it.
         let running = [Self.spotify, Self.appleMusic].filter { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty }
         guard !running.isEmpty else { player = nil; status = .closed; return }
+        let before = clicks
         var best: (id: String, status: Status)?
         for id in running {
-            let found = await read(id)
+            let found = await remote.read(id)
             if case let .playing(track) = found, track.isPlaying { best = (id, found); break }
             if best == nil || best?.status == .stopped { best = (id, found) }
         }
+        guard before == clicks else { return }
         player = best?.id
-        status = best?.status ?? .closed
+        if status != best?.status { status = best?.status ?? .closed }
         await loadCover()
     }
 
@@ -94,97 +95,94 @@ final class MusicStore: ObservableObject {
         cover = NSImage(cgImage: small, size: NSSize(width: 52, height: 52))
     }
 
-    func seek(to seconds: TimeInterval) async {
+    func seek(to seconds: TimeInterval) {
         guard seconds.isFinite else { return }
-        await send("set player position to \(Int(max(0, seconds)))")
+        send(.seek(max(0, seconds)))
     }
 
-    func toggleShuffle() async {
-        await send(player == Self.spotify ? "set shuffling to not shuffling" : "set shuffle enabled to not shuffle enabled")
-    }
+    func toggleShuffle() { if case let .playing(track) = status { send(.shuffle(!track.shuffles)) } }
+    func toggleRepeat() { if case let .playing(track) = status { send(.repeats(!track.repeats)) } }
 
-    func toggleRepeat() async {
-        guard case let .playing(track) = status else { return }
-        await send(player == Self.spotify ? "set repeating to not repeating" : "set song repeat to \(track.repeats ? "off" : "all")")
-    }
-
-    func send(_ command: String) async {
-        guard let player else { return }
-        _ = try? await script("tell application id \"\(player)\" to \(command)")
-        try? await Task.sleep(for: .milliseconds(250))
-        await refresh()
-    }
-
-    private func read(_ id: String) async -> Status {
-        do {
-            let extra = id == Self.spotify
-                ? "(shuffling as text) & linefeed & (repeating as text) & linefeed & (artwork url of current track)"
-                : "(shuffle enabled as text) & linefeed & ((song repeat is not off) as text) & linefeed"
-            let text = try await script("""
-            tell application id "\(id)"
-              if player state is stopped then return "stopped"
-              return (player state as text) & linefeed & (name of current track) & linefeed & (artist of current track) & linefeed & (player position) & linefeed & (duration of current track) & linefeed & (album of current track) & linefeed & \(extra)
-            end tell
-            """)
-            return Track(text, lengthInMilliseconds: id == Self.spotify).map(Status.playing) ?? .stopped
-        } catch { return .blocked }
-    }
-
-    private func script(_ source: String) async throws -> String {
-        // Long enough to answer the first permission prompt.
-        try await Shell.run("/usr/bin/osascript", ["-e", source], timeout: 60)
+    /// Shows the change at once, tells the player, then checks what it really did.
+    func send(_ action: Action) {
+        clicks += 1
+        let click = clicks
+        if case var .playing(track) = status {
+            switch action {
+            case .playPause: track = track.toggled(at: .now)
+            case let .seek(place): track.position = place; track.read = .now
+            case let .shuffle(on): track.shuffles = on
+            case let .repeats(on): track.repeats = on
+            case .next, .previous: break
+            }
+            status = .playing(track)
+        }
+        Task {
+            if player == nil { await refresh() }
+            guard let player else { return }
+            await remote.send(action, to: player)
+            try? await Task.sleep(for: .milliseconds(300))
+            if click == clicks { await refresh() }
+        }
     }
 }
 
-@MainActor
-final class ClipboardStore: ObservableObject {
-    /// Newest first. Kept in memory only.
-    @Published private(set) var items: [String] = []
-    private var seen = NSPasteboard.general.changeCount
-    private var timer: Timer?
+/// Talks to the players directly, away from the main thread, because one that's busy can take seconds to answer.
+private final class Remote: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "music", qos: .userInitiated)
+    private var apps: [String: SBApplication] = [:] // only touched on the queue
 
-    // Markers password managers put on what they copy. See nspasteboard.org.
-    private static let secret: Set<String> = [
-        "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType",
-        "com.agilebits.onepassword",
-    ]
+    private func app(_ id: String) -> SBApplication? {
+        if let app = apps[id] { return app }
+        let app = SBApplication(bundleIdentifier: id)
+        app?.timeout = 60 * 60 // in sixtieths of a second. Long enough to answer the first permission prompt.
+        apps[id] = app
+        return app
+    }
 
-    func apply() {
-        timer?.invalidate()
-        timer = nil
-        guard Prefs.shared.clipboardOn else { items = []; return }
-        items = Array(items.prefix(Prefs.shared.clipboardLimit))
-        seen = NSPasteboard.general.changeCount
-        let timer = Timer(timeInterval: 0.8, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.check() }
+    private func code(_ value: Any?) -> UInt32 { (value as? NSNumber)?.uint32Value ?? 0 }
+    private static func code(_ text: String) -> UInt32 { text.utf8.reduce(0) { $0 << 8 | UInt32($1) } }
+
+    func read(_ id: String) async -> MusicStore.Status {
+        await withCheckedContinuation { done in queue.async { done.resume(returning: self.look(id)) } }
+    }
+
+    private func look(_ id: String) -> MusicStore.Status {
+        guard let app = app(id) else { return .closed }
+        let isSpotify = id == MusicStore.spotify, state = code(app.value(forKey: "playerState"))
+        guard state != 0 else { return .blocked }
+        guard state != Self.code("kPSS"), let song = app.value(forKey: "currentTrack") as? NSObject else { return .stopped }
+        func text(_ key: String) -> String { song.value(forKey: key) as? String ?? "" }
+        func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? 0 }
+        let title = text("name")
+        guard !title.isEmpty else { return .stopped }
+        return .playing(.init(
+            title: title, artist: text("artist"), isPlaying: state == Self.code("kPSP"),
+            position: number(app.value(forKey: "playerPosition")),
+            length: number(song.value(forKey: "duration")) / (isSpotify ? 1000 : 1), // Spotify counts in milliseconds
+            read: .now, album: text("album"),
+            shuffles: number(app.value(forKey: isSpotify ? "shuffling" : "shuffleEnabled")) != 0,
+            repeats: isSpotify ? number(app.value(forKey: "repeating")) != 0 : ![0, Self.code("kRpO")].contains(code(app.value(forKey: "songRepeat"))),
+            art: isSpotify ? URL(string: text("artworkUrl")).flatMap { $0.scheme == "https" ? $0 : nil } : nil))
+    }
+
+    func send(_ action: MusicStore.Action, to id: String) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            queue.async {
+                defer { done.resume() }
+                guard let app = self.app(id) else { return }
+                let isSpotify = id == MusicStore.spotify
+                func press(_ name: String) { if app.responds(to: Selector((name))) { app.perform(Selector((name))) } }
+                switch action {
+                case .playPause: press("playpause")
+                case .next: press("nextTrack")
+                case .previous: press("previousTrack")
+                case let .seek(place): app.setValue(place, forKey: "playerPosition")
+                case let .shuffle(on): app.setValue(on, forKey: isSpotify ? "shuffling" : "shuffleEnabled")
+                case let .repeats(on):
+                    if isSpotify { app.setValue(on, forKey: "repeating") } else { app.setValue(NSNumber(value: Self.code(on ? "kAll" : "kRpO")), forKey: "songRepeat") }
+                }
+            }
         }
-        timer.tolerance = 0.3
-        RunLoop.main.add(timer, forMode: .common)
-        self.timer = timer
-    }
-
-    func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        seen = NSPasteboard.general.changeCount
-        if Prefs.shared.clipboardOn { add(text) }
-    }
-
-    func clear() { items = [] }
-
-    private func check() {
-        let board = NSPasteboard.general
-        guard board.changeCount != seen else { return }
-        seen = board.changeCount
-        let types = Set((board.types ?? []).map(\.rawValue))
-        guard types.isDisjoint(with: Self.secret), let text = board.string(forType: .string) else { return }
-        add(text)
-    }
-
-    func add(_ text: String) {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= 100_000 else { return }
-        items.removeAll { $0 == text }
-        items.insert(text, at: 0)
-        items = Array(items.prefix(Prefs.shared.clipboardLimit))
     }
 }

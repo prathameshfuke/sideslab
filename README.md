@@ -53,7 +53,7 @@
 - Play, skip, seek, shuffle and repeat for Spotify's Mac app and Apple Music, with cover art from Spotify
 
 **Clipboard**
-- Text you copied recently. Click to copy it again
+- Text, links, colors, images and files you copied recently. Click to copy one again, or right-click to pin it
 
 **Shelf**
 - Drag files to the edge of the screen to park them, then drag them out wherever you need them, or AirDrop them all
@@ -63,10 +63,13 @@
 - Dev servers that are running, with a Stop button
 
 **Find**
-- Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>F</kbd> and type to open apps, files, repos, pull requests, agents and copied text
-- Sums and conversions, such as `15% of 80` or `10 km in miles`
-- Your own links and snippets, web searches, and commands such as Lock screen
-- Move the window you're using to a half, quarter or third of the screen
+- Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>F</kbd> and type to open apps, files, settings, repos, pull requests, agents, shortcuts and scripts
+- Lists inside it: clipboard history, emoji and symbols, open windows, the current app's menus, file contents, your schedule, contacts, notes and running processes
+- Answers as you type: `15% of 80`, `10 km in miles`, `100 usd in inr`, `5pm london in tokyo`, `days until 31 mar`
+- `define`, `remind me to` and `ask` followed by anything. Ask uses your Claude Code login
+- Snippets that expand as you type a keyword in any app, and links that take a search. Import both from Raycast
+- Press <kbd>Command</kbd> <kbd>K</kbd> on anything for more actions, or to pin it, name it or give it a shortcut
+- Move and resize windows, copy text from the screen, pick a color, and control sound, Wi-Fi and power
 
 It's a native app of a few megabytes that uses about 25 MB of memory.
 
@@ -91,7 +94,7 @@ curl -fsSL https://raw.githubusercontent.com/prathameshfuke/sideslab/main/instal
 | Open | Move the pointer to the left edge of the screen and swipe right with two fingers, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>S</kbd> |
 | Close | Swipe back, press <kbd>Esc</kbd> or click anywhere else |
 | Switch tabs | Click a tab. If you opened it with the shortcut, <kbd>1</kbd> to <kbd>8</kbd> and the arrow keys work too. While typing, hold <kbd>Command</kbd> with the number |
-| Search | Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>F</kbd>, pick with the arrow keys and press <kbd>Return</kbd>. <kbd>Command</kbd> <kbd>Return</kbd> does the second action, such as Show in Finder |
+| Search | Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>F</kbd>, pick with the arrow keys and press <kbd>Return</kbd>. <kbd>Command</kbd> <kbd>Return</kbd> does the second action, such as Show in Finder. <kbd>Esc</kbd> goes back a step |
 | Change settings | Click the gear |
 
 In Settings you can record your own shortcut, move the notch to any side of the screen, adjust the swipe and animation, hide tabs, and choose your alerts. SideSlab stays quiet while your microphone is in use or another app is in full screen.
@@ -108,7 +111,8 @@ Every connection is optional. Connect only what you use.
 | Meetings | An account in Apple's Calendar app, such as Google, Outlook or iCloud. Then click **Connect** in the Day tab |
 | Music | [Spotify's Mac app](https://www.spotify.com/download/mac/) or Apple Music |
 | Clipboard | Click **Turn on** in the Clipboard tab |
-| Moving windows and pasting from Find | Allow Accessibility access in **Settings > Find** |
+| Moving windows, pasting from Find and expanding snippets | Allow Accessibility access in **Settings > Find** |
+| Your own scripts | Run **Open Scripts folder** in Find and put executable files there. Raycast script commands work if they take no arguments |
 
 ## If something isn't working
 
@@ -150,8 +154,9 @@ SideSlab has no account, server or tracking.
 - **Approvals** are off until you turn them on, which adds a hook to `~/.claude/settings.json`. Turning them off removes it, so do that before you uninstall. Requests stay on your Mac, and nothing is ever approved without your click.
 - **It only changes things on GitHub** when you click to re-run or cancel a build. Your GitHub login is held in memory and never saved.
 - **Extra Claude accounts** are signed in and stored by Claude Code itself.
-- **Find** searches on your Mac. What you type only leaves it when you pick a web search. Snippets are saved as plain text, so don't keep passwords in them.
-- **Clipboard history** is off until you turn it on. It stays in memory, clears when you quit, and skips what password managers mark as private.
+- **Find** searches on your Mac. What you type only leaves it when you pick a web search or Ask Claude, which sends your question to Anthropic. Currency sums download the day's rates from frankfurter.dev, without the amount. Snippets are saved as plain text, so don't keep passwords in them.
+- **Clipboard history** is off until you turn it on. It stays in memory, clears when you quit, and skips what password managers mark as private. Text you pin is saved as plain text.
+- **Snippet keywords** are off until you turn them on. SideSlab then watches your typing for them, keeps only the last few letters, and never saves or sends them.
 
 ## Build it
 

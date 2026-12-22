@@ -548,7 +548,7 @@ struct MusicPage: View {
             HStack {
                 Text("Nothing playing").foregroundStyle(Color.soft)
                 Spacer()
-                control("play.fill", "Play") { await store.send("play") }
+                control("play.fill", "Play") { store.send(.playPause) }
             }
         case let .playing(track):
             VStack(spacing: 12) {
@@ -568,7 +568,7 @@ struct MusicPage: View {
                         Text(clock(track.length * part))
                         GeometryReader { space in
                             Meter(value: part).frame(maxHeight: .infinity).contentShape(Rectangle())
-                                .onTapGesture { place in Task { await store.seek(to: track.length * place.x / space.size.width) } }
+                                .onTapGesture { place in store.seek(to: track.length * place.x / space.size.width) }
                         }
                         .frame(height: 16)
                         Text(clock(track.length))
@@ -576,13 +576,13 @@ struct MusicPage: View {
                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(Color.soft)
                 }
                 HStack {
-                    control("shuffle", "Shuffle", isOn: track.shuffles, small: true) { await store.toggleShuffle() }
+                    control("shuffle", "Shuffle", isOn: track.shuffles, small: true) { store.toggleShuffle() }
                     Spacer()
-                    control("backward.fill", "Previous song") { await store.send("previous track") }
-                    control(track.isPlaying ? "pause.fill" : "play.fill", track.isPlaying ? "Pause" : "Play", big: true) { await store.send("playpause") }
-                    control("forward.fill", "Next song") { await store.send("next track") }
+                    control("backward.fill", "Previous song") { store.send(.previous) }
+                    control(track.isPlaying ? "pause.fill" : "play.fill", track.isPlaying ? "Pause" : "Play", big: true) { store.send(.playPause) }
+                    control("forward.fill", "Next song") { store.send(.next) }
                     Spacer()
-                    control("repeat", "Repeat", isOn: track.repeats, small: true) { await store.toggleRepeat() }
+                    control("repeat", "Repeat", isOn: track.repeats, small: true) { store.toggleRepeat() }
                 }
             }
         }
@@ -603,8 +603,8 @@ struct MusicPage: View {
     private func clock(_ seconds: TimeInterval) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
 
     private func control(_ symbol: String, _ label: String, isOn: Bool? = nil, small: Bool = false, big: Bool = false,
-                         action: @escaping () async -> Void) -> some View {
-        Button { Task { await action() } } label: {
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             Image(systemName: symbol).font(.system(size: small ? 13 : big ? 22 : 16, weight: .semibold))
                 .contentTransition(.symbolEffect(.replace))
                 .foregroundStyle(isOn == false ? Color(white: 0.4) : .white)
@@ -623,13 +623,13 @@ struct ClipboardPage: View {
 
     var body: some View {
         if !prefs.clipboardOn {
-            Prompt(title: "Keep what you copy", text: "Recent text stays in memory until you quit. Passwords from password managers are skipped.",
+            Prompt(title: "Keep what you copy", text: "Text, images and files stay in memory until you quit. Passwords from password managers are skipped.",
                    button: "Turn on") {
                 prefs.clipboardOn = true
                 store.apply()
             }
         } else if store.items.isEmpty {
-            Text("Text you copy shows up here").foregroundStyle(Color.soft)
+            Text("What you copy shows up here").foregroundStyle(Color.soft)
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
@@ -638,14 +638,27 @@ struct ClipboardPage: View {
                     Button("Clear") { withAnimation(.snappy) { store.clear() } }.buttonStyle(Pill(quiet: true))
                 }
                 Rows {
-                    ForEach(store.items, id: \.self) { item in
+                    ForEach(store.items) { item in
                         Button { store.copy(item); close() } label: {
-                            Text(item.prefix(200).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces))
-                                .lineLimit(1).truncationMode(.tail)
-                                .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
-                                .contentShape(Rectangle())
+                            HStack(spacing: 8) {
+                                Group {
+                                    if let image = item.image, let small = Icons.picture(image) { Image(nsImage: small).resizable().scaledToFill().clipShape(RoundedRectangle(cornerRadius: 4)) } else {
+                                        Image(systemName: item.symbol).font(.system(size: 11)).foregroundStyle(Color.soft)
+                                    }
+                                }
+                                .frame(width: 18, height: 18)
+                                Text(item.title).lineLimit(1).truncationMode(.tail)
+                                Spacer(minLength: 0)
+                                if item.isPinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Color.soft).accessibilityLabel("Pinned") }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(RowPress())
+                        .contextMenu {
+                            Button(item.isPinned ? "Unpin" : "Pin") { store.togglePin(item) }
+                            Button("Delete") { store.remove(item) }
+                        }
                     }
                 }
             }

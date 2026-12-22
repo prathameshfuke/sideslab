@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import SideSlab
 
@@ -358,17 +359,14 @@ final class DataTests: XCTestCase {
         XCTAssertNil(CalendarStore.callLink(in: "https://zoom.us.evil.com/j/1 http://zoom.us/j/1"))
     }
 
-    @MainActor func testTrackHandlesSpotifyUnitsAndDecimalCommas() {
-        let track = MusicStore.Track("playing\nSong\nArtist\n30,5\n61000", lengthInMilliseconds: true, read: .now)
-        XCTAssertEqual(track?.position, 30.5)
-        XCTAssertEqual(track?.length, 61)
-        XCTAssertEqual(track?.album, "")
-        let full = MusicStore.Track("paused\nS\nA\n1\n2\nAlbum\ntrue\nfalse\nhttps://i.scdn.co/image/x", lengthInMilliseconds: false)
-        XCTAssertEqual(full?.album, "Album")
-        XCTAssertEqual(full?.shuffles, true)
-        XCTAssertEqual(full?.repeats, false)
-        XCTAssertEqual(full?.art?.host(), "i.scdn.co")
-        XCTAssertNil(MusicStore.Track("stopped", lengthInMilliseconds: true))
+    @MainActor func testPausingKeepsYourPlaceInTheSong() {
+        let start = Date.now
+        let track = MusicStore.Track(title: "S", artist: "A", isPlaying: true, position: 30, length: 60, read: start)
+        XCTAssertEqual(track.progress(at: start.addingTimeInterval(15)), 0.75, accuracy: 0.001)
+        let paused = track.toggled(at: start.addingTimeInterval(15))
+        XCTAssertFalse(paused.isPlaying)
+        XCTAssertEqual(paused.progress(at: start.addingTimeInterval(500)), 0.75, accuracy: 0.001)
+        XCTAssertEqual(track.progress(at: start.addingTimeInterval(500)), 1)
     }
 
     func testShortcutSurvivesSaving() {
@@ -422,5 +420,112 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(Place.center.frame(window, in: screen, next: other), CGRect(x: 220, y: 212, width: 1000, height: 501))
         XCTAssertEqual(Place.nextScreen.frame(window, in: screen, next: other), CGRect(x: 1440, y: 50, width: 800, height: 500))
         for place in Place.allCases { XCTAssertTrue(screen.union(other).insetBy(dx: -1, dy: -1).contains(place.frame(window, in: screen, next: other)), place.rawValue) }
+    }
+
+    func testCalculatorFunctionsBasesAndMoney() {
+        XCTAssertEqual(Calculator.answer("sqrt(16) + max(1, 2)"), "6")
+        XCTAssertEqual(Calculator.answer("20% off 50"), "40")
+        XCTAssertEqual(Calculator.answer("50 + 10%"), "55")
+        XCTAssertEqual(Calculator.answer("255 in hex"), "0xFF")
+        XCTAssertEqual(Calculator.answer("0xff to decimal"), "255")
+        let rates = ["EUR": 1, "USD": 1.25, "INR": 100]
+        XCTAssertEqual(Calculator.answer("$5k to inr", rates: rates), "400,000.00 INR")
+        XCTAssertEqual(Calculator.answer("100 usd in eur", rates: rates), "80.00 EUR")
+        XCTAssertNil(Calculator.answer("100 usd in eur"), "no rates yet")
+    }
+
+    func testDatesAndTimeZones() throws {
+        let utc = try XCTUnwrap(TimeZone(identifier: "GMT"))
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-22T12:00:00Z"))
+        func ask(_ text: String) -> String? { Calculator.answer(text, now: now, zone: utc) }
+        XCTAssertEqual(ask("days until 25 dec"), "3 days")
+        XCTAssertEqual(ask("days until 1 jan"), "10 days")
+        XCTAssertEqual(ask("days since 20 dec"), "2 days")
+        XCTAssertEqual(ask("3 days from now"), "Friday, December 25, 2026")
+        XCTAssertEqual(ask("time in tokyo"), "9:00 PM, Tue")
+        XCTAssertEqual(ask("5pm london in india"), "10:30 PM, Tue")
+        for text in ["time machine", "25pm in tokyo", "days until whenever", "3 days"] { XCTAssertNil(ask(text), text) }
+    }
+
+    func testSnippetPlaceholders() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-22T12:00:00Z"))
+        func fill(_ text: String, _ clip: String = "") -> String { Saved(name: "S", text: text).filled(clipboard: clip, query: "Sam", now: now) }
+        XCTAssertEqual(fill("{date offset=\"+2d\" format=\"yyyy-MM-dd\"}"), "2026-12-24")
+        XCTAssertEqual(fill("{clipboard | trim | uppercase}", " hi "), "HI")
+        XCTAssertEqual(fill("Hi {argument name=\"who\"}, {unknown}"), "Hi Sam, {unknown}")
+        XCTAssertEqual(Expander.cursor("a{cursor}bcd").0, "abcd")
+        XCTAssertEqual(Expander.cursor("a{cursor}bcd").1, 3)
+    }
+
+    func testKeywordsExpandOnlyAsWholeWords() {
+        let all = [Saved(name: "A", text: "a", keyword: "sig"), Saved(name: "B", text: "b", keyword: ";sig"), Saved(name: "C", text: "c")]
+        XCTAssertEqual(Expander.match("my sig", all)?.name, "A")
+        XCTAssertEqual(Expander.match("x;sig", all)?.name, "B")
+        XCTAssertNil(Expander.match("design sigh", all))
+        XCTAssertNil(Expander.match("subsig", all))
+    }
+
+    func testRaycastExportsImport() {
+        let json = #"[{"name":"Sig","text":"Best","keyword":";s"},{"name":"Docs","link":"https://x.dev/{Query}"},{"name":"Bad"}]"#
+        let items = Saved.imported(Data(json.utf8))
+        XCTAssertEqual(items.map(\.name), ["Sig", "Docs"])
+        XCTAssertEqual(items.first?.keyword, ";s")
+        XCTAssertTrue(Saved.imported(Data("junk".utf8)).isEmpty)
+    }
+
+    func testCopiedThingsAreSortedByKind() {
+        let kinds: [(String, Clip.Kind)] = [("https://a.dev/x", .link), ("me@a.dev", .email), ("#ff8800", .color), ("rgb(1, 2, 3)", .color), ("see https://a.dev", .text), ("#hashtag", .text)]
+        for (text, kind) in kinds { XCTAssertEqual(Clip.kind(of: text), kind, text) }
+    }
+
+    @MainActor func testClipboardReadsFilesTextAndPictures() throws {
+        let board = NSPasteboard(name: .init("SideSlabTests"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.writeObjects([URL(fileURLWithPath: "/tmp/a.txt") as NSURL])
+        XCTAssertEqual(ClipboardStore.read(board)?.files, ["/tmp/a.txt"])
+        let picture = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 3, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        board.clearContents()
+        board.setData(picture.tiffRepresentation, forType: .tiff)
+        XCTAssertEqual(ClipboardStore.read(board)?.title, "Image, 3 × 2")
+        board.setString("cells", forType: .string)
+        XCTAssertEqual(ClipboardStore.read(board)?.kind, .text)
+    }
+
+    @MainActor func testAliasesBeatEverythingAndPicksBreakTies() {
+        let all = ["Safari", "Safe notes", "Mail"].map { name in Command(id: name, title: name, icon: .symbol("app")) {} }
+        XCTAssertEqual(FindStore.ranked(all, for: "saf").map(\.id), ["Safari", "Safe notes"])
+        XCTAssertEqual(FindStore.ranked(all, for: "saf", picks: ["Safe notes": 3]).first?.id, "Safe notes")
+        XCTAssertEqual(FindStore.ranked(all, for: "saf", aliases: ["Mail": "saf"]).first?.id, "Mail")
+    }
+
+    @MainActor func testOnlyRealAddressesOpen() {
+        XCTAssertEqual(FindStore.address("github.com/apple")?.absoluteString, "https://github.com/apple")
+        XCTAssertEqual(FindStore.address("localhost:3000/x")?.absoluteString, "http://localhost:3000/x")
+        for text in ["main.swift", "3.14", "e.g.", "file:///etc/passwd", "javascript:alert(1)"] { XCTAssertNil(FindStore.address(text), text) }
+    }
+
+    func testEmojiAnswerToEverydayWords() {
+        let all = Emoji.all()
+        XCTAssertGreaterThan(all.count, 1500)
+        XCTAssertEqual(all.first { $0.words.contains("lol") }?.text, "😂")
+        XCTAssertEqual(all.first { $0.text == "👍" }?.tones.count, 5)
+        XCTAssertTrue(all.contains { $0.text == "🇮🇳" && $0.name == "Flag of India" })
+        XCTAssertEqual(Set(all.map(\.text)).count, all.count, "no repeats")
+    }
+
+    func testProcessesAndScripts() {
+        XCTAssertEqual(RunningProcess.parse("  1   0.0  900 launchd\n 42  12,5 2048 Google Chrome He\njunk\n").map(\.name), ["Google Chrome He", "launchd"])
+        let script = Script(file: URL(fileURLWithPath: "/x/deploy.sh"), head: "#!/bin/bash\n# @raycast.title Deploy the site\n# @raycast.mode silent\n")
+        XCTAssertEqual(script.title, "Deploy the site")
+        XCTAssertTrue(script.isQuiet)
+        XCTAssertEqual(Script(file: URL(fileURLWithPath: "/x/deploy.sh"), head: "").title, "deploy")
+    }
+
+    func testRemindersTakeTheTimeOutOfTheTitle() {
+        XCTAssertEqual(Mac.split("buy milk tomorrow at 5pm").0, "buy milk")
+        XCTAssertNotNil(Mac.split("buy milk tomorrow at 5pm").1)
+        XCTAssertEqual(Mac.split("buy milk").0, "buy milk")
+        XCTAssertNil(Mac.split("buy milk").1)
     }
 }

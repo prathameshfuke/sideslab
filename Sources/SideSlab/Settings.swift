@@ -140,13 +140,35 @@ private struct TabSettings: View {
             Section("Focus timer") {
                 Stepper("Focus for \(prefs.focusMinutes) minutes", value: $prefs.focusMinutes, in: 5...120, step: 5)
                 Stepper("Break for \(prefs.breakMinutes) minutes", value: $prefs.breakMinutes, in: 1...60)
+                ForEach(prefs.blocked, id: \.self) { id in
+                    LabeledContent(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.deletingPathExtension().lastPathComponent ?? id) {
+                        Button("Remove") { prefs.blocked.removeAll { $0 == id } }
+                    }
+                }
+                LabeledContent {
+                    Button("Choose…", action: block)
+                } label: {
+                    Text("Hide apps while focusing")
+                    Text("They're hidden, not quit, when you switch to them.")
+                }
             }
             Section("Clipboard") {
-                Toggle("Keep recent text", isOn: $prefs.clipboardOn).onChange(of: prefs.clipboardOn) { model.clipboard.apply() }
+                Toggle("Keep what I copy", isOn: $prefs.clipboardOn).onChange(of: prefs.clipboardOn) { model.clipboard.apply() }
                 Stepper("Remember \(prefs.clipboardLimit) items", value: $prefs.clipboardLimit, in: 5...100, step: 5)
                     .onChange(of: prefs.clipboardLimit) { model.clipboard.apply() }
             }
         }
+    }
+}
+
+extension TabSettings {
+    private func block() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        prefs.blocked += panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }.filter { !prefs.blocked.contains($0) }
     }
 }
 
@@ -155,6 +177,7 @@ private struct FindSettings: View {
     @ObservedObject private var prefs = Prefs.shared
     @State private var name = ""
     @State private var text = ""
+    @State private var keyword = ""
     @State private var allowed = Desk.isAllowed
 
     var body: some View {
@@ -169,6 +192,7 @@ private struct FindSettings: View {
                     model.drawer?.applyShortcut()
                     if on, !Desk.isAllowed { Desk.ask() }
                 }
+                Stepper("Gap between windows: \(prefs.windowGap)", value: $prefs.windowGap, in: 0...40, step: 4)
                 LabeledContent {
                     if allowed { Text("Allowed") } else { Button("Allow…") { Desk.ask() } }
                 } label: {
@@ -182,23 +206,60 @@ private struct FindSettings: View {
                         Button("Remove") { prefs.saved.removeAll { $0.id == item.id } }
                     } label: {
                         Text(item.name)
-                        Text(item.text).lineLimit(1)
+                        Text((item.keyword.map { $0 + "  " } ?? "") + item.text).lineLimit(1)
                     }
                 }
                 TextField("Name", text: $name)
-                TextField("Link or text", text: $text, axis: .vertical).lineLimit(1...4)
+                TextField("Link, file path or text", text: $text, axis: .vertical).lineLimit(1...4)
+                TextField("Keyword", text: $keyword, prompt: Text("Optional, such as ;sig"))
                 Button("Add") {
-                    prefs.saved.append(Saved(name: name.trimmingCharacters(in: .whitespaces), text: text))
+                    prefs.saved.append(Saved(name: name.trimmingCharacters(in: .whitespaces), text: text, keyword: keyword.filter { !$0.isWhitespace }.isEmpty ? nil : keyword.filter { !$0.isWhitespace }))
+                    keyword = ""
                     name = ""
                     text = ""
                 }
                 .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || text.isEmpty)
+                Button("Import from Raycast…", action: load)
+                Toggle(isOn: $prefs.expands) {
+                    Text("Expand keywords as I type")
+                    Text("Works in any app. Needs Accessibility access. Only the last few letters are held, in memory.")
+                }
+                .onChange(of: prefs.expands) { _, on in
+                    if on, !Desk.isAllowed { Desk.ask() }
+                    model.expander.apply()
+                }
             } header: { Text("Links and snippets") } footer: {
-                Text("Put {query} in a link to search with it. Snippets can use {date}, {time} and {clipboard}. They're saved as plain text, so don't keep passwords here.")
+                Text("Put {query} in a link to search with it. Snippets can use {date}, {time}, {clipboard}, {cursor} and {uuid}, such as {date offset=\"+2d\" format=\"yyyy-MM-dd\"}. They're saved as plain text, so don't keep passwords here.")
                     .foregroundStyle(.secondary)
             }
+            Section {
+                ForEach((Array(prefs.aliases) + Array(prefs.commandKeys).map { ($0.key, Shortcut(rawValue: $0.value)?.display ?? "") }).sorted { $0.0 < $1.0 }, id: \.0) { id, name in
+                    LabeledContent(id.split(separator: "/").last.map(String.init) ?? id, value: name)
+                }
+                Button("Remove all aliases and shortcuts") {
+                    prefs.aliases = [:]
+                    prefs.commandKeys = [:]
+                    model.drawer?.applyShortcut()
+                }
+                .disabled(prefs.aliases.isEmpty && prefs.commandKeys.isEmpty)
+            } header: { Text("Your commands") } footer: {
+                Text("In Find, press ⌘K on anything to pin it, name it or give it a shortcut.").foregroundStyle(.secondary)
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in allowed = Desk.isAllowed }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            allowed = Desk.isAllowed
+            // Access is often given while the switch is already on.
+            model.expander.apply()
+        }
+    }
+
+    private func load() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url, let data = try? Data(contentsOf: url) else { return }
+        let new = Saved.imported(data).filter { item in !prefs.saved.contains { $0.name == item.name && $0.text == item.text } }
+        prefs.saved += new
+        Notifier.explain(new.isEmpty ? "Nothing new to import" : "Imported \(new.count)", "Export snippets or quicklinks from Raycast as JSON to bring them here.")
     }
 }
 

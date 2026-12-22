@@ -76,7 +76,7 @@ struct NotchView: View {
             // Shrinks with the notch as it gathers, instead of being cut off by it.
             .scaleEffect(0.82 + 0.18 * min(shown, max(0, drawer.pose.spread)), anchor: drawer.side.anchor)
             .offset(drawer.side.outward(by: (1 - shown) * 26))
-            .blur(radius: (1 - shown) * 9)
+            
             .opacity(shown) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: drawer.side.alignment)
@@ -170,7 +170,7 @@ private struct Slide: ViewModifier {
     let hidden: CGFloat
 
     func body(content: Content) -> some View {
-        content.offset(x: x).blur(radius: hidden * 6).opacity(1 - hidden)
+        content.offset(x: x).opacity(1 - hidden)
     }
 }
 
@@ -308,7 +308,7 @@ struct Meter: View {
 
     private func sweep() {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { shown = value } else {
-            withAnimation(.spring(duration: 0.8, bounce: 0.15)) { shown = value }
+            withAnimation(.spring(duration: 0.45, bounce: 0.1)) { shown = value }
         }
     }
 }

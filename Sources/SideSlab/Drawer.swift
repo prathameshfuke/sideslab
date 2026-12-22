@@ -44,9 +44,14 @@ final class Drawer: NSObject, ObservableObject {
     var onChange: ((_ isOpen: Bool, _ tab: Tab) -> Void)?
     /// Files dropped on the screen edge itself.
     var onDrop: ([URL]) -> Bool = { _ in false }
-    /// Arrows and Return while searching.
-    var onFind: (FindKey) -> Void = { _ in }
-    enum FindKey { case up, down, run, other }
+    /// Keys pressed while searching. True when Find used them.
+    var onFind: (NSEvent) -> Bool = { _ in false }
+    /// Esc inside Find steps back first. True when there was somewhere to go.
+    var onBack: () -> Bool = { false }
+    /// A command's own shortcut.
+    var onCommand: (String) -> Void = { _ in }
+    /// Commands whose shortcut belongs to another app.
+    private(set) var failedKeys: Set<String> = []
     var isOpen: Bool { open.target == 1 }
 
     private var progress: CGFloat { pose.progress }
@@ -68,8 +73,7 @@ final class Drawer: NSObject, ObservableObject {
     private var toggleKey: HotKey?
     private var findKey: HotKey?
     private var windowKeys: [HotKey] = []
-    /// Runs once the notch is gone and the app underneath has the keyboard back.
-    private var afterClose: (() -> Void)?
+    private var commandKeys: [HotKey] = []
     private var escapeKey: HotKey?
 
     private enum Gesture { case none, undecided(CGFloat, CGFloat), tracking, rejected }
@@ -149,9 +153,15 @@ final class Drawer: NSObject, ObservableObject {
 
     func close(then action: @escaping () -> Void) {
         guard isOpen || progress > 0 else { return action() }
-        afterClose = action
         close()
+        // The keyboard is already back with the app underneath, so there's no need to wait for the animation.
+        Task {
+            try? await Task.sleep(for: .milliseconds(30))
+            action()
+        }
     }
+
+    private func escape() { if tab != .find || !onBack() { close() } }
 
     func toggle() { isOpen ? close() : show(focus: true) }
 
@@ -164,7 +174,7 @@ final class Drawer: NSObject, ObservableObject {
     func select(_ tab: Tab) {
         guard tab != self.tab else { return }
         direction = tab.rawValue > self.tab.rawValue ? 1 : -1
-        withAnimation(Self.reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.42, bounce: 0.2)) {
+        withAnimation(Self.reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.26, bounce: 0.15)) {
             self.tab = tab
         }
         // Not Find, which would take the keyboard as the app launches.
@@ -190,6 +200,11 @@ final class Drawer: NSObject, ObservableObject {
         let finds = prefs.findShortcut != .none && !prefs.isHidden(.find)
         if finds { findKey = HotKey(prefs.findShortcut) { [weak self] in self?.toggleFind() } }
         findShortcutWorks = findKey != nil || !finds
+        failedKeys = []
+        for (id, text) in prefs.commandKeys {
+            guard let shortcut = Shortcut(rawValue: text) else { continue }
+            if let key = HotKey(shortcut, action: { [weak self] in self?.onCommand(id) }) { commandKeys.append(key) } else { failedKeys.insert(id) }
+        }
         if prefs.windowKeys { windowKeys = Place.keys.compactMap { shortcut, place in HotKey(shortcut) { Desk.move(place) } } }
     }
 
@@ -198,6 +213,7 @@ final class Drawer: NSObject, ObservableObject {
         toggleKey = nil
         findKey = nil
         windowKeys = []
+        commandKeys = []
     }
 
     func applyTabs() {
@@ -274,11 +290,15 @@ final class Drawer: NSObject, ObservableObject {
         let changed = open.target != target
         open.target = target
         wide.target = target
-        if target == 1 { afterClose = nil }
+        if target == 0, panel.isKeyWindow {
+            // Leaving and returning in the same frame hands the keyboard back at once, while the notch still slides away.
+            panel.orderOut(nil)
+            panel.orderFrontRegardless()
+        }
         let style = prefs.motion
         style.tune(open: &open, wide: &wide, closing: target == 0)
         tall.tune(stiffness: style.stiffness, ratio: max(0.7, style.dampingRatio))
-        escapeKey = target == 1 ? (escapeKey ?? HotKey.escape { [weak self] in self?.close() }) : nil
+        escapeKey = target == 1 ? (escapeKey ?? HotKey.escape { [weak self] in self?.escape() }) : nil
         animate()
         if changed, target == 1, tab == .find { panel.makeKeyAndOrderFront(nil) }
         if changed { onChange?(target == 1, tab) }
@@ -338,13 +358,6 @@ final class Drawer: NSObject, ObservableObject {
         link = nil
         guard !isTracking, open.target == 0 else { return }
         panel.orderOut(nil)
-        if let action = afterClose {
-            afterClose = nil
-            Task {
-                try? await Task.sleep(for: .milliseconds(50))
-                action()
-            }
-        }
         if let side = nextSide {
             nextSide = nil
             self.side = side
@@ -366,14 +379,7 @@ final class Drawer: NSObject, ObservableObject {
             return true
         }
         // Return and arrows belong to the input method while it's composing a character.
-        if tab == .find, typing?.hasMarkedText() != true {
-            switch event.keyCode {
-            case 126: onFind(.up); return true
-            case 125: onFind(.down); return true
-            case 36, 76: onFind(event.modifierFlags.contains(.command) ? .other : .run); return true
-            default: break
-            }
-        }
+        if tab == .find, typing?.hasMarkedText() != true, onFind(event) { return true }
         guard typing == nil, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
         if let n = Int(event.charactersIgnoringModifiers ?? ""), tabs.indices.contains(n - 1) {
             select(tabs[n - 1])

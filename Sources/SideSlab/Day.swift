@@ -21,6 +21,19 @@ final class CalendarStore: ObservableObject {
         refresh()
     }
 
+    /// The next seven days, all-day events left out.
+    func upcoming() -> [Meeting] {
+        guard access == .fullAccess else { return [] }
+        let now = Date.now
+        return store.events(matching: store.predicateForEvents(withStart: now, end: now.addingTimeInterval(7 * 86400), calendars: nil))
+            .filter { !$0.isAllDay && $0.endDate > now && $0.status != .canceled }.sorted { $0.startDate < $1.startDate }.map(Self.meeting)
+    }
+
+    private static func meeting(_ event: EKEvent) -> Meeting {
+        let text = [event.url?.absoluteString, event.location, event.notes].compactMap { $0 }.joined(separator: "\n")
+        return Meeting(title: event.title ?? "Meeting", start: event.startDate, end: event.endDate, link: callLink(in: text))
+    }
+
     func refresh() {
         access = EKEventStore.authorizationStatus(for: .event)
         guard access == .fullAccess else { next = nil; return }
@@ -29,10 +42,7 @@ final class CalendarStore: ObservableObject {
         let events = store.events(matching: store.predicateForEvents(withStart: now, end: until, calendars: nil))
         next = events.filter { !$0.isAllDay && $0.endDate > now && $0.status != .canceled }
             .min { $0.startDate < $1.startDate }
-            .map { event in
-                let text = [event.url?.absoluteString, event.location, event.notes].compactMap { $0 }.joined(separator: "\n")
-                return Meeting(title: event.title ?? "Meeting", start: event.startDate, end: event.endDate, link: Self.callLink(in: text))
-            }
+            .map(Self.meeting)
     }
 
     /// The first video call link. Only known hosts, since invite text comes from other people.
@@ -55,6 +65,19 @@ final class FocusTimer: ObservableObject {
     /// Seconds left while paused.
     @Published private(set) var paused: TimeInterval?
     private var timer: Timer?
+
+    /// Hides the apps you chose while a focus session runs. They keep running, so nothing is lost.
+    init() {
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { self?.block(app) }
+        }
+    }
+
+    private func block(_ app: NSRunningApplication?) {
+        guard phase == .focus, ends != nil, let app, let id = app.bundleIdentifier, Prefs.shared.blocked.contains(id) else { return }
+        app.hide()
+    }
 
     var length: TimeInterval {
         let prefs = Prefs.shared
@@ -92,6 +115,7 @@ final class FocusTimer: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        NSWorkspace.shared.runningApplications.forEach(block)
     }
 
     private func finish() {
