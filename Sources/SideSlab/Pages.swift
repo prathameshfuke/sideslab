@@ -2,107 +2,124 @@ import SwiftUI
 
 struct ClaudePage: View {
     @ObservedObject var store: ClaudeStore
+    let close: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if store.limitsOn { limits } else {
-                HStack {
-                    Text("See your usage limits here").font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Button("Turn on") { store.setLimits(on: true) }.buttonStyle(Pill())
-                        .help("Adds a status line to Claude Code. Your settings file is backed up first.")
+            if store.accounts.count == 1 { UsageCard(account: store.accounts[0]) } else {
+                VStack(spacing: 8) { ForEach(store.accounts) { UsageRow(account: $0) } }
+            }
+            HStack {
+                let waiting = store.agents.filter { $0.need == .you }.count
+                Text(waiting > 0 ? "\(waiting) waiting for you" : "Agents").fontWeight(.semibold)
+                Spacer()
+                if let tokens = store.tokens {
+                    Text(tokens.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))) + " tokens today")
+                        .foregroundStyle(Color.soft).help("Every Claude Code session on this Mac")
                 }
             }
+            .font(.system(size: 11))
             if let problem = store.problem {
                 Text(problem).font(.system(size: 12)).foregroundStyle(Color.soft)
             } else if store.agents.isEmpty {
                 Text("No agents running").foregroundStyle(Color.soft)
             } else {
-                Rows { ForEach(store.agents) { AgentRow(agent: $0) } }
+                Rows { ForEach(store.agents) { agent in AgentRow(agent: agent) { close(); ClaudeStore.open(agent) } } }
             }
         }
     }
+}
 
-    private var limits: some View {
-        TimelineView(.periodic(from: .now, by: 30)) { time in
-            let five = store.limits?.five_hour?.percent(now: time.date)
-            let week = store.limits?.seven_day?.percent(now: time.date)
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .bottom) {
-                    Text(five.map { "\(Int($0.rounded()))%" } ?? "–")
-                        .font(.system(size: 32, weight: .semibold)).monospacedDigit()
+/// One account, shown large.
+private struct UsageCard: View {
+    let account: Account
+
+    var body: some View {
+        let session = account.usage?.session
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .lastTextBaseline) {
+                Text(session.map { "\(Int($0.percent))%" } ?? "–")
+                    .font(.system(size: 30, weight: .semibold)).monospacedDigit().contentTransition(.numericText())
+                Text("of 5-hour limit").font(.system(size: 12))
+                Spacer()
+                Text(account.sessionNote).font(.system(size: 12)).foregroundStyle(Color.soft)
+            }
+            Meter(value: (session?.percent ?? 0) / 100, height: 14)
+            HStack {
+                Text(account.email ?? "").foregroundStyle(Color.soft).lineLimit(1).truncationMode(.middle)
+                Spacer()
+                if let week = account.usage?.week { Text("Week \(Int(week.percent))%").help("Resets \(week.resets)") }
+            }
+            .font(.system(size: 11))
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Several accounts, one compact row each.
+private struct UsageRow: View {
+    let account: Account
+
+    var body: some View {
+        VStack(spacing: 5) {
+            HStack(spacing: 8) {
+                Text(account.name).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if let usage = account.usage {
+                    Text("\(usage.session.map { "\(Int($0.percent))%" } ?? "–")").font(.system(size: 13, weight: .semibold))
                         .contentTransition(.numericText())
-                    Spacer()
-                    VStack(alignment: .trailing, spacing: 1) {
-                        Text("5-hour limit")
-                        Text(resetText(time.date)).foregroundStyle(Color.soft)
-                    }
-                    .font(.system(size: 12))
-                }
-                Meter(value: (five ?? 0) / 100)
-                HStack {
-                    Text(week.map { "Week \(Int($0.rounded()))%" } ?? "Week –")
-                    Spacer()
-                    Text(footnote(time.date)).foregroundStyle(Color.soft)
-                }
-                .font(.system(size: 11))
+                    Text("Week \(usage.week.map { "\(Int($0.percent))%" } ?? "–")").foregroundStyle(Color.soft)
+                } else { Text(account.sessionNote).foregroundStyle(Color.soft) }
             }
-            .help("Limits update when Claude Code replies in a terminal session.")
+            .font(.system(size: 12)).monospacedDigit()
+            Meter(value: (account.usage?.session?.percent ?? 0) / 100)
         }
+        .help(account.usage == nil ? "" : "5-hour limit. \(account.sessionNote)")
+        .accessibilityElement(children: .combine)
     }
+}
 
-    private func resetText(_ now: Date) -> String {
-        guard let at = store.limits?.five_hour?.resets_at, at > now.timeIntervalSince1970 else {
-            return "Use Claude Code in Terminal to update"
-        }
-        return "Resets in " + short(at - now.timeIntervalSince1970)
-    }
-
-    private func footnote(_ now: Date) -> String {
-        var parts: [String] = []
-        if let tokens = store.tokens {
-            parts.append(tokens.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))) + " tokens today")
-        }
-        if let date = store.limitsDate {
-            let age = now.timeIntervalSince(date)
-            parts.append(age < 60 ? "just now" : short(age) + " ago")
-        }
-        return parts.joined(separator: ", ")
-    }
-
-    private func short(_ seconds: TimeInterval) -> String {
-        Duration.seconds(max(60, seconds)).formatted(.units(allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 2))
+private extension Account {
+    var sessionNote: String {
+        if !checked { return "Checking…" }
+        if email == nil { return "Not signed in" }
+        guard let usage else { return "Usage unavailable" }
+        // "Dec 22 at 8:20pm" becomes "8:20pm", since it's always within 5 hours.
+        guard let time = usage.session?.resets.components(separatedBy: " at ").last, !time.isEmpty else { return "" }
+        return "Resets \(time)"
     }
 }
 
 private struct AgentRow: View {
     let agent: Agent
+    let open: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(agent.title).fontWeight(agent.need == .you ? .semibold : .regular).lineLimit(1)
-                if agent.need == .you { Text(agent.detail).font(.system(size: 11)).foregroundStyle(Color.soft) }
+        Button(action: open) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(agent.title).fontWeight(agent.need == .you ? .semibold : .regular).lineLimit(1)
+                    if agent.need == .you { Text(agent.detail).font(.system(size: 11)).foregroundStyle(Color.soft) }
+                }
+                .foregroundStyle(agent.need == .idle ? Color.soft : .white)
+                Spacer(minLength: 4)
+                if agent.need == .you {
+                    Text("Open").font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
+                        .padding(.horizontal, 12).padding(.vertical, 5).background(.white, in: Capsule())
+                } else {
+                    Text(agent.detail).font(.system(size: 12)).foregroundStyle(Color.soft)
+                }
             }
-            .foregroundStyle(agent.need == .idle ? Color.soft : .white)
-            Spacer(minLength: 4)
-            if agent.need == .you {
-                Button("Open") { ClaudeStore.app(for: agent)?.activate() }.buttonStyle(Pill())
-            } else {
-                Text(agent.detail).font(.system(size: 12)).foregroundStyle(Color.soft)
-            }
+            .frame(minHeight: agent.need == .you ? 38 : 26)
+            .contentShape(Rectangle())
         }
-        .frame(minHeight: agent.need == .you ? 38 : 26)
-        .contentShape(Rectangle())
-        .onTapGesture { ClaudeStore.app(for: agent)?.activate() }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
+        .buttonStyle(RowPress())
         .help(agent.cwd ?? "")
     }
 }
 
 struct GitHubPage: View {
-    enum Section: String, CaseIterable { case builds = "Builds", reviews = "Reviews", local = "Local", ports = "Ports" }
+    enum Section: String, CaseIterable { case builds = "Builds", pulls = "PRs", news = "News", local = "Local", ports = "Ports" }
 
     @ObservedObject var store: GitHubStore
     @ObservedObject var local: LocalStore
@@ -112,14 +129,14 @@ struct GitHubPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let log = store.log { logView(log.title, log.text) } else {
-                HStack(spacing: 14) {
+                HStack(spacing: 11) {
                     ForEach(Section.allCases, id: \.self) { item in
                         Button { withAnimation(.snappy(duration: 0.25)) { section = item } } label: {
                             HStack(spacing: 4) {
                                 Text(item.rawValue)
                                 if count(item) > 0 { Text("\(count(item))").monospacedDigit().opacity(0.6) }
                             }
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold)).fixedSize()
                             .foregroundStyle(section == item ? Color.white : Color(white: 0.5))
                             .contentShape(Rectangle())
                         }
@@ -134,8 +151,9 @@ struct GitHubPage: View {
 
     private func count(_ section: Section) -> Int {
         switch section {
-        case .builds: return store.repos.filter { $0.runs.first?.outcome == .failed }.count
-        case .reviews: return store.reviews.count
+        case .builds: return store.repos?.filter { $0.runs.first?.outcome == .failed }.count ?? 0
+        case .pulls: return (store.pulls ?? []).filter(\.status.needsYou).map(\.items.count).reduce(0, +)
+        case .news: return store.news?.filter(\.unread).count ?? 0
         case .local: return local.repos.count
         case .ports: return local.ports.count
         }
@@ -143,25 +161,43 @@ struct GitHubPage: View {
 
     @ViewBuilder private var list: some View {
         switch section {
-        case .builds, .reviews:
-            if let problem = store.problem, !store.loaded {
-                Prompt(title: "GitHub isn't connected", text: problem)
-            } else if !store.loaded {
-                Text("Loading…").foregroundStyle(Color.soft)
-            } else if section == .builds {
-                if store.repos.isEmpty {
+        case .builds:
+            if let repos = store.repos {
+                if repos.isEmpty {
                     Prompt(title: "No recent builds", text: "None of your recently updated repos have GitHub Actions runs.",
                            button: "Choose repos", action: openSettings)
                 } else {
-                    Rows { ForEach(store.repos) { repo in BuildRow(repo: repo) { run in Task { await store.showLog(repo, run) } } } }
+                    Rows { ForEach(repos) { repo in BuildRow(repo: repo) { run in Task { await store.showLog(repo, run) } } } }
                 }
-            } else if store.reviews.isEmpty {
-                Text("No reviews waiting for you").foregroundStyle(Color.soft)
-            } else {
-                Rows { ForEach(store.reviews) { review in
-                    LinkRow(title: review.title, detail: "\(review.repo) #\(review.number)") { Links.github(review.html_url) }
-                } }
-            }
+            } else { missing }
+        case .pulls:
+            if let pulls = store.pulls {
+                if pulls.isEmpty { Text("No open pull requests").foregroundStyle(Color.soft) } else {
+                    Rows { ForEach(pulls) { group in
+                        HStack(spacing: 5) {
+                            Text(group.status.rawValue).fontWeight(.semibold)
+                            Text("\(group.items.count)").foregroundStyle(Color.soft).monospacedDigit()
+                        }
+                        .font(.system(size: 11))
+                        .foregroundStyle(group.status.needsYou ? Color.white : Color.soft)
+                        .padding(.top, group.id == pulls.first?.id ? 0 : 8)
+                        .accessibilityAddTraits(.isHeader)
+                        ForEach(group.items) { pull in
+                            StoryRow(number: pull.number, title: pull.title, isNew: group.status.needsYou,
+                                     detail: [pull.repo, ago(pull.updated_at), comments(pull.comments ?? 0)]) { Links.github(pull.html_url) }
+                        }
+                    } }
+                }
+            } else { missing }
+        case .news:
+            if let news = store.news {
+                if news.isEmpty { Text("Nothing new").foregroundStyle(Color.soft) } else {
+                    Rows { ForEach(news) { item in
+                        StoryRow(number: item.number, title: item.subject.title, isNew: item.unread,
+                                 detail: [item.what, item.repository.name, ago(item.updated_at)]) { Links.github(item.link) }
+                    } }
+                }
+            } else { missing }
         case .local:
             if local.repos.isEmpty {
                 Prompt(title: "Everything's committed and pushed", text: "SideSlab checks the code folders you pick in Settings.",
@@ -174,12 +210,28 @@ struct GitHubPage: View {
         case .ports:
             if local.ports.isEmpty { Text("No dev servers running").foregroundStyle(Color.soft) } else {
                 Rows { ForEach(local.ports) { port in
-                    LinkRow(title: "localhost:\(String(port.number))", detail: port.process) {
+                    LinkRow(title: "localhost:\(String(port.number))", detail: port.count > 1 ? "\(port.process), \(port.count) ports" : port.process) {
                         NSWorkspace.shared.open(URL(string: "http://localhost:\(port.number)")!)
                     }
                 } }
             }
         }
+    }
+
+    /// Shown until a section has something to show.
+    @ViewBuilder private var missing: some View {
+        if let problem = store.problem {
+            Prompt(title: store.needsSetup ? "Connect GitHub" : "GitHub didn't answer", text: problem, button: "Try again") {
+                Task { await store.refresh(olderThan: 0) }
+            }
+        } else { Text("Loading…").foregroundStyle(Color.soft) }
+    }
+
+    private func comments(_ count: Int) -> String { count == 0 ? "" : count == 1 ? "1 comment" : "\(count) comments" }
+
+    private func ago(_ date: String?) -> String {
+        guard let date = date.flatMap({ try? Date($0, strategy: .iso8601) }) else { return "" }
+        return date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow))
     }
 
     private func logView(_ title: String, _ text: String) -> some View {
@@ -244,6 +296,33 @@ private struct RunMark: View {
     }
 }
 
+/// A pull request or notification: its number and title, with the details underneath.
+private struct StoryRow: View {
+    let number: Int?
+    let title: String
+    let isNew: Bool
+    let detail: [String]
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    if let number { Text("#\(String(number))").foregroundStyle(Color.soft).monospacedDigit() }
+                    Text(title).fontWeight(isNew ? .semibold : .regular)
+                }
+                .lineLimit(1)
+                Text(detail.filter { !$0.isEmpty }.joined(separator: ", "))
+                    .font(.system(size: 11)).foregroundStyle(Color.soft).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 38, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPress())
+        .help(title)
+    }
+}
+
 private struct LinkRow: View {
     let title: String
     let detail: String
@@ -259,7 +338,7 @@ private struct LinkRow: View {
             .frame(height: 27)
             .contentShape(Rectangle())
         }
-        .buttonStyle(Press())
+        .buttonStyle(RowPress())
     }
 }
 
@@ -285,7 +364,7 @@ struct DayPage: View {
                         Button(timer.ends != nil ? "Pause" : timer.paused != nil ? "Resume" : "Start") { timer.toggle() }
                             .buttonStyle(Pill())
                     }
-                    Meter(value: timer.isIdle ? 0 : 1 - left / timer.length, height: 4)
+                    Meter(value: timer.isIdle ? 0 : 1 - left / timer.length)
                 }
             }
             HStack(spacing: 10) {
@@ -356,10 +435,13 @@ struct MusicPage: View {
     var body: some View {
         switch store.status {
         case .closed:
-            let hasSpotify = MusicStore.isInstalled(MusicStore.spotify)
-            Prompt(title: "Nothing playing", text: "Controls Spotify's Mac app and Apple Music.",
-                   button: hasSpotify ? "Open Spotify" : "Open Apple Music") {
-                store.open(hasSpotify ? MusicStore.spotify : MusicStore.appleMusic)
+            if MusicStore.isInstalled(MusicStore.spotify) {
+                Prompt(title: "Nothing playing", text: "Play something in Spotify or Apple Music to control it here.", button: "Open Spotify") {
+                    store.open(MusicStore.spotify)
+                }
+            } else {
+                Prompt(title: "Nothing playing", text: "Spotify needs its Mac app, because the web player can't be controlled. Apple Music works too.",
+                       button: "Get Spotify") { NSWorkspace.shared.open(URL(string: "https://www.spotify.com/download/mac/")!) }
             }
         case .blocked:
             Prompt(title: "SideSlab can't see your player", text: "Allow it under Automation in Privacy & Security.",
@@ -370,32 +452,71 @@ struct MusicPage: View {
             HStack {
                 Text("Nothing playing").foregroundStyle(Color.soft)
                 Spacer()
-                control("play.fill", "Play", "play")
+                control("play.fill", "Play") { await store.send("play") }
             }
         case let .playing(track):
-            VStack(spacing: 14) {
-                HStack(spacing: 4) {
+            VStack(spacing: 12) {
+                HStack(spacing: 12) {
+                    cover(track)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(track.title).font(.system(size: 14, weight: .semibold)).lineLimit(1)
-                        Text(track.artist).foregroundStyle(Color.soft).lineLimit(1)
+                        Text(track.title).font(.system(size: 14, weight: .semibold))
+                        Text(track.artist)
+                        Text(track.album).font(.system(size: 11)).foregroundStyle(Color.soft)
                     }
-                    Spacer(minLength: 8)
-                    control("backward.fill", "Previous song", "previous track")
-                    control(track.isPlaying ? "pause.fill" : "play.fill", track.isPlaying ? "Pause" : "Play", "playpause")
-                    control("forward.fill", "Next song", "next track")
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-                TimelineView(.periodic(from: .now, by: 1)) { Meter(value: track.progress(at: $0.date), height: 4) }
+                TimelineView(.periodic(from: .now, by: 1)) { time in
+                    let part = track.progress(at: time.date)
+                    HStack(spacing: 8) {
+                        Text(clock(track.length * part))
+                        GeometryReader { space in
+                            Meter(value: part).frame(maxHeight: .infinity).contentShape(Rectangle())
+                                .onTapGesture { place in Task { await store.seek(to: track.length * place.x / space.size.width) } }
+                        }
+                        .frame(height: 16)
+                        Text(clock(track.length))
+                    }
+                    .font(.system(size: 11)).monospacedDigit().foregroundStyle(Color.soft)
+                }
+                HStack {
+                    control("shuffle", "Shuffle", isOn: track.shuffles, small: true) { await store.toggleShuffle() }
+                    Spacer()
+                    control("backward.fill", "Previous song") { await store.send("previous track") }
+                    control(track.isPlaying ? "pause.fill" : "play.fill", track.isPlaying ? "Pause" : "Play", big: true) { await store.send("playpause") }
+                    control("forward.fill", "Next song") { await store.send("next track") }
+                    Spacer()
+                    control("repeat", "Repeat", isOn: track.repeats, small: true) { await store.toggleRepeat() }
+                }
             }
         }
     }
 
-    private func control(_ symbol: String, _ label: String, _ command: String) -> some View {
-        Button { Task { await store.send(command) } } label: {
-            Image(systemName: symbol).font(.system(size: 16)).contentTransition(.symbolEffect(.replace))
-                .frame(width: 32, height: 32).contentShape(Rectangle())
+    private func cover(_ track: MusicStore.Track) -> some View {
+        ZStack {
+            Color.raised
+            if let art = store.cover { Image(nsImage: art).resizable().scaledToFill() } else {
+                Image(systemName: "music.note").font(.system(size: 20)).foregroundStyle(Color.soft)
+            }
+        }
+        .frame(width: 52, height: 52)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private func clock(_ seconds: TimeInterval) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
+
+    private func control(_ symbol: String, _ label: String, isOn: Bool? = nil, small: Bool = false, big: Bool = false,
+                         action: @escaping () async -> Void) -> some View {
+        Button { Task { await action() } } label: {
+            Image(systemName: symbol).font(.system(size: small ? 13 : big ? 22 : 16, weight: .semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .foregroundStyle(isOn == false ? Color(white: 0.4) : .white)
+                .frame(width: 38, height: 34).contentShape(Rectangle())
         }
         .buttonStyle(Press())
         .accessibilityLabel(label)
+        .accessibilityValue(isOn.map { $0 ? "On" : "Off" } ?? "")
     }
 }
 
@@ -428,7 +549,7 @@ struct ClipboardPage: View {
                                 .frame(maxWidth: .infinity, minHeight: 27, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(Press())
+                        .buttonStyle(RowPress())
                     }
                 }
             }

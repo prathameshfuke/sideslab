@@ -15,13 +15,17 @@ final class AppModel {
     private(set) var drawer: Drawer?
 
     private var settings: NSWindow?
+    private var closing: NSObjectProtocol?
     private var tick: Timer?
     private var beat = 0
 
     func start() {
         let drawer = Drawer { NotchView(drawer: $0, model: self) }
         self.drawer = drawer
-        drawer.onChange = { [weak self] isOpen, tab in if isOpen { self?.refresh(tab) } }
+        drawer.onChange = { [weak self] isOpen, tab in
+            if isOpen { self?.refresh(tab) } else { self?.tidy() }
+        }
+        claude.onNeed = { [weak self] in if Prefs.shared.popAgents { self?.drawer?.peek(.claude) } }
         clipboard.apply()
 
         let tick = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
@@ -41,7 +45,7 @@ final class AppModel {
 
     private func refresh(_ tab: Tab) {
         switch tab {
-        case .claude: Task { await claude.refresh(includingTokens: true) }
+        case .claude: Task { await claude.refreshAgents() }; Task { await claude.refreshUsage() }
         case .github: Task { await github.refresh(olderThan: 20) }; Task { await local.refresh() }
         case .day: calendar.refresh()
         case .music: Task { await music.refresh() }
@@ -49,15 +53,26 @@ final class AppModel {
         }
     }
 
+    /// Hands freed memory back to macOS once the notch has closed.
+    private func tidy() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            if self?.drawer?.isOpen == false { malloc_zone_pressure_relief(nil, 0) }
+        }
+    }
+
     private func poll() {
         beat += 1
         let prefs = Prefs.shared
         let visible = drawer?.isOpen == true ? drawer?.tab : nil
-        if visible == .claude || (prefs.alertAgents && !prefs.isHidden(.claude) && beat % 6 == 0) {
-            Task { await claude.refresh(includingTokens: visible == .claude && beat % 12 == 0) }
+        if visible == .claude {
+            Task { await claude.refreshAgents() }
+            Task { await claude.refreshUsage() }
+        } else if prefs.alertAgents || prefs.popAgents, !prefs.isHidden(.claude) {
+            Task { await claude.watchAgents() }
         }
         if visible == .github || (prefs.alertBuilds && !prefs.isHidden(.github)) {
-            Task { await github.refresh(olderThan: visible == .github ? 30 : 120) }
+            Task { await github.refresh(olderThan: visible == .github ? 60 : 120) }
         }
         if visible == .github, beat % 3 == 0 { Task { await local.refresh() } }
         if visible == .music { Task { await music.refresh() } }
@@ -71,6 +86,15 @@ final class AppModel {
             window.styleMask = [.titled, .closable, .miniaturizable]
             window.isReleasedWhenClosed = false
             window.center()
+            // Let the window go when it closes instead of keeping it around.
+            closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    if let closing = self?.closing { NotificationCenter.default.removeObserver(closing) }
+                    self?.closing = nil
+                    self?.settings = nil
+                    self?.tidy()
+                }
+            }
             settings = window
         }
         NSApp.activate()

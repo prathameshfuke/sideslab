@@ -31,8 +31,10 @@ final class Prefs: ObservableObject {
     @AppStorage("motion") var motion: MotionStyle = .fluid
     @AppStorage("sensitivity") var sensitivity = 1.0
     @AppStorage("haptics") var haptics = true
+    @AppStorage("lastTab") var lastTab: Tab = .claude
     @AppStorage("hiddenTabs") private var hiddenTabs = ""
 
+    @AppStorage("claudeAccounts") private var accountText = ""
     @AppStorage("githubAccount") var githubAccount = ""
     @AppStorage("autoRepos") var autoRepos = true
     @AppStorage("repos") private var repoText = ""
@@ -40,6 +42,7 @@ final class Prefs: ObservableObject {
 
     @AppStorage("alertBuilds") var alertBuilds = true
     @AppStorage("alertAgents") var alertAgents = true
+    @AppStorage("popAgents") var popAgents = true
     @AppStorage("alertTimer") var alertTimer = true
 
     @AppStorage("focusMinutes") var focusMinutes = 25
@@ -63,6 +66,12 @@ final class Prefs: ObservableObject {
     var repos: [String] {
         get { repoText.split(separator: "\n").map(String.init) }
         set { repoText = newValue.joined(separator: "\n") }
+    }
+
+    /// Settings folders of added Claude accounts.
+    var accountFolders: [String] {
+        get { accountText.split(separator: "\n").map(String.init) }
+        set { accountText = newValue.joined(separator: "\n") }
     }
 
     var folders: [String] {

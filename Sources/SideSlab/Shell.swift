@@ -14,18 +14,23 @@ enum Shell {
         folders.map { $0 + "/" + tool }.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    static func run(_ path: String, _ arguments: [String], timeout: TimeInterval = 15) async throws -> String {
+    static func run(_ path: String, _ arguments: [String], timeout: TimeInterval = 15,
+                    extra: [String: String] = [:]) async throws -> String {
         try await withCheckedThrowingContinuation { done in
             DispatchQueue.global(qos: .utility).async {
                 let process = Process(), pipe = Pipe()
                 process.executableURL = URL(fileURLWithPath: path)
                 process.arguments = arguments
+                // Settings inherited from a Claude session would point claude at the wrong account.
                 var environment = ProcessInfo.processInfo.environment
+                    .filter { !$0.key.hasPrefix("CLAUDE") && !$0.key.hasPrefix("ANTHROPIC") }
+                environment.merge(extra) { $1 }
                 environment["PATH"] = folders.joined(separator: ":")
                 environment["GIT_OPTIONAL_LOCKS"] = "0"
                 process.environment = environment
                 process.standardOutput = pipe
                 process.standardError = FileHandle.nullDevice
+                process.currentDirectoryURL = URL(fileURLWithPath: "/")
                 process.standardInput = FileHandle.nullDevice
                 do { try process.run() } catch { return done.resume(throwing: error) }
                 let kill = DispatchWorkItem { process.terminate() }

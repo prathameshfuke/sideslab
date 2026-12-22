@@ -9,13 +9,17 @@ final class MusicStore: ObservableObject {
         var position: TimeInterval
         var length: TimeInterval
         var read: Date
+        var album = ""
+        var shuffles = false
+        var repeats = false
+        var art: URL?
 
         func progress(at now: Date) -> Double {
             guard length > 0 else { return 0 }
             return min(1, max(0, (position + (isPlaying ? now.timeIntervalSince(read) : 0)) / length))
         }
 
-        /// Five lines: state, title, artist, position in seconds, length.
+        /// One per line: state, title, artist, position in seconds, length, then album, shuffle, repeat and cover if known.
         init?(_ text: String, lengthInMilliseconds: Bool, read: Date = .now) {
             let lines = text.components(separatedBy: "\n")
             guard lines.count >= 5 else { return nil }
@@ -27,6 +31,11 @@ final class MusicStore: ObservableObject {
             position = number(lines[3])
             length = number(lines[4]) / (lengthInMilliseconds ? 1000 : 1)
             self.read = read
+            guard lines.count >= 9 else { return }
+            album = lines[5]
+            shuffles = lines[6] == "true"
+            repeats = lines[7] == "true"
+            art = URL(string: lines[8]).flatMap { $0.scheme == "https" ? $0 : nil }
         }
     }
 
@@ -35,6 +44,8 @@ final class MusicStore: ObservableObject {
     static let spotify = "com.spotify.client", appleMusic = "com.apple.Music"
 
     @Published private(set) var status = Status.closed
+    @Published private(set) var cover: NSImage?
+    private var coverURL: URL?
     private var player: String?
 
     init() {
@@ -65,6 +76,36 @@ final class MusicStore: ObservableObject {
         }
         player = best?.id
         status = best?.status ?? .closed
+        await loadCover()
+    }
+
+    /// Holds one small cover at a time.
+    private func loadCover() async {
+        var url: URL?
+        if case let .playing(track) = status { url = track.art }
+        guard url != coverURL else { return }
+        coverURL = url
+        cover = nil
+        guard let url, let (data, _) = try? await Net.session.data(from: url), url == coverURL,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let small = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 104,
+              ] as CFDictionary) else { return }
+        cover = NSImage(cgImage: small, size: NSSize(width: 52, height: 52))
+    }
+
+    func seek(to seconds: TimeInterval) async {
+        guard seconds.isFinite else { return }
+        await send("set player position to \(Int(max(0, seconds)))")
+    }
+
+    func toggleShuffle() async {
+        await send(player == Self.spotify ? "set shuffling to not shuffling" : "set shuffle enabled to not shuffle enabled")
+    }
+
+    func toggleRepeat() async {
+        guard case let .playing(track) = status else { return }
+        await send(player == Self.spotify ? "set repeating to not repeating" : "set song repeat to \(track.repeats ? "off" : "all")")
     }
 
     func send(_ command: String) async {
@@ -76,10 +117,13 @@ final class MusicStore: ObservableObject {
 
     private func read(_ id: String) async -> Status {
         do {
+            let extra = id == Self.spotify
+                ? "(shuffling as text) & linefeed & (repeating as text) & linefeed & (artwork url of current track)"
+                : "(shuffle enabled as text) & linefeed & ((song repeat is not off) as text) & linefeed"
             let text = try await script("""
             tell application id "\(id)"
               if player state is stopped then return "stopped"
-              return (player state as text) & linefeed & (name of current track) & linefeed & (artist of current track) & linefeed & (player position) & linefeed & (duration of current track)
+              return (player state as text) & linefeed & (name of current track) & linefeed & (artist of current track) & linefeed & (player position) & linefeed & (duration of current track) & linefeed & (album of current track) & linefeed & \(extra)
             end tell
             """)
             return Track(text, lengthInMilliseconds: id == Self.spotify).map(Status.playing) ?? .stopped

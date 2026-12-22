@@ -32,7 +32,21 @@ struct LocalRepo: Identifiable, Equatable {
 struct Port: Identifiable, Equatable {
     var number: Int
     var process: String
+    var count = 1
     var id: Int { number }
+
+    /// Folds a program with many ports into one row, so it can't bury the rest.
+    static func grouped(_ ports: [Port]) -> [Port] {
+        var seen = Set<String>()
+        let sizes = Dictionary(grouping: ports, by: \.process).mapValues(\.count)
+        return ports.compactMap { port in
+            guard let size = sizes[port.process], size > 4 else { return port }
+            guard seen.insert(port.process).inserted else { return nil }
+            var row = port
+            row.count = size
+            return row
+        }
+    }
 
     private static let system: Set<String> = ["ControlCe", "ControlCenter", "rapportd", "sharingd", "identityservicesd"]
 
@@ -74,7 +88,7 @@ final class LocalStore: ObservableObject {
             return all
         }
         repos = found.filter(\.needsWork).sorted { ($1.ahead, $0.name) < ($0.ahead, $1.name) }
-        ports = Port.parse((try? await listening) ?? "")
+        ports = Port.grouped(Port.parse((try? await listening) ?? ""))
     }
 
     /// The folder itself, its children and their children.

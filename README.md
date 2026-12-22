@@ -1,6 +1,6 @@
-<img src="docs/logo.png" width="112" alt="SideSlab logo">
+<img src="docs/hero.svg" alt="SideSlab sliding out of the edge of the screen, showing Claude usage and agents">
 
-# SideSlab
+# <img src="docs/logo.png" width="36" align="top" alt=""> SideSlab
 
 A small black notch that slides out of the edge of your Mac's screen when you swipe, and stays hidden the rest of the time.
 
@@ -23,23 +23,25 @@ You only do steps 2 and 3 once per download. macOS asks because SideSlab isn't r
 
 | Tab | What it shows |
 |---|---|
-| Claude | Usage limits, tokens used today, and which Claude Code agents are working or waiting for you |
-| GitHub | Builds with failed logs, pull requests to review, work you haven't pushed, and local dev servers |
+| Claude | Usage limits for each of your accounts, tokens used today, and which Claude Code agents are working or waiting for you |
+| GitHub | Builds with failed logs, pull requests grouped by status, notifications, work you haven't pushed, and local dev servers |
 | Day | Your next meeting from Apple's Calendar, a focus timer, a quick note and keep awake |
-| Music | Controls for Spotify's Mac app and Apple Music |
+| Music | Cover, seek, skip, shuffle and repeat for Spotify's Mac app, and the same without covers for Apple Music |
 | Clipboard | Text you copied recently |
 
-You can hide any tab you don't need. On the right side of the screen, the swipe can clash with Notification Center.
+<img src="docs/tabs.svg" alt="The GitHub, Day and Music tabs">
+
+When an agent needs you, SideSlab slides out for a few seconds. You can turn that off in **Settings > Alerts**, and hide any tab you don't need. On the right side of the screen, the swipe can clash with Notification Center.
 
 ## Connect things
 
-- **Claude limits** need Claude Code. Click **Turn on** in the Claude tab to add a status line to its settings, which are backed up first. The numbers update when Claude Code replies in a terminal.
+- **Claude limits** need [Claude Code](https://code.claude.com/docs), signed in. If you use another account in the Claude app, add it in **Settings > Claude** to see both.
 - **GitHub** needs the [gh tool](https://cli.github.com), signed in with `gh auth login`.
 - **Meetings** come from any account you've added to Apple's Calendar.
 
 ## Privacy
 
-There's no SideSlab account, server or tracking. The app contacts GitHub for your builds and reviews, and for updates when you check. Your GitHub login is only held in memory, and so is your clipboard history, which is off until you turn it on.
+There's no SideSlab account, server or tracking. The app contacts GitHub for your builds and pull requests, and for updates when you check. Usage comes from asking Claude Code on your Mac. Extra Claude accounts are signed in and stored by Claude Code itself. Your GitHub login is only held in memory, and so is your clipboard history, which is off until you turn it on.
 
 ## For developers
 
@@ -51,7 +53,7 @@ To install or update from Terminal:
 curl -fsSL https://raw.githubusercontent.com/prathameshfuke/sideslab/main/install.sh | bash
 ```
 
-To uninstall, turn off **Show usage limits** in Settings first if you use it, then:
+To uninstall, remove any extra Claude accounts in Settings first, then:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/prathameshfuke/sideslab/main/install.sh | bash -s uninstall

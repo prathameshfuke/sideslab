@@ -45,101 +45,19 @@ struct Agent: Decodable, Identifiable, Equatable {
     }
 }
 
-struct Limits: Decodable {
-    struct Window: Decodable {
-        var used_percentage: Double?
-        var resets_at: Double?
+/// Plan limits, as Claude Code's own /usage command reports them.
+struct Usage: Equatable {
+    struct Window: Equatable { var percent: Double; var resets: String }
+    var session: Window?
+    var week: Window?
 
-        /// Nil once the window has reset, because the saved number no longer applies.
-        func percent(now: Date) -> Double? {
-            if let resets_at, resets_at <= now.timeIntervalSince1970 { return nil }
-            return used_percentage
+    init(_ text: String) {
+        for line in text.split(separator: "\n") {
+            guard let match = line.firstMatch(of: #/^Current (session|week \(all models\)): ([\d.]+)% used(?:.*resets (.+?))?(?: \(.*\))?$/#),
+                  let percent = Double(match.2) else { continue }
+            let window = Window(percent: percent, resets: match.3.map(String.init) ?? "")
+            if match.1 == "session" { session = window } else { week = window }
         }
-    }
-    struct Rates: Decodable { var five_hour: Window?; var seven_day: Window? }
-    var rate_limits: Rates?
-}
-
-/// Claude Code hands its usage limits to a status line command. This installs one that saves them.
-enum StatusLine {
-    enum Problem: Error { case alreadySet, unreadable }
-
-    static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("SideSlab")
-    static var script: URL { folder.appendingPathComponent("statusline.sh") }
-    static var saved: URL { folder.appendingPathComponent("claude.json") }
-    private static var settings: URL {
-        URL(fileURLWithPath: NSHomeDirectory() + "/.claude/settings.json").resolvingSymlinksInPath()
-    }
-
-    static var isOn: Bool {
-        guard let text = try? String(contentsOf: settings, encoding: .utf8) else { return false }
-        return command(in: text)?.contains("SideSlab/statusline.sh") == true
-    }
-
-    static func turnOn() throws {
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try """
-        #!/bin/sh
-        # Saves Claude Code's usage limits for SideSlab. Prints nothing.
-        umask 077
-        input=$(cat)
-        case "$input" in *'"rate_limits"'*)
-          printf '%s' "$input" > "$0.$$" && mv -f "$0.$$" "$(dirname "$0")/claude.json" ;;
-        esac
-
-        """.write(to: script, atomically: true, encoding: .utf8)
-        try rewrite { try inserting("/bin/sh '\(script.path)'", into: $0) }
-    }
-
-    static func turnOff() throws { try rewrite(removing) }
-
-    private static func rewrite(_ change: (String) throws -> String) throws {
-        let files = FileManager.default
-        let exists = files.fileExists(atPath: settings.path)
-        let old = exists ? try String(contentsOf: settings, encoding: .utf8) : "{}"
-        let new = try change(old)
-        let mode = (try? files.attributesOfItem(atPath: settings.path))?[.posixPermissions] ?? 0o600
-        if exists {
-            let backup = settings.appendingPathExtension("sideslab-backup")
-            try? files.removeItem(at: backup)
-            try files.copyItem(at: settings, to: backup)
-        } else {
-            try files.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
-        }
-        try new.write(to: settings, atomically: true, encoding: .utf8)
-        try files.setAttributes([.posixPermissions: mode], ofItemAtPath: settings.path)
-    }
-
-    private static func root(_ text: String) -> [String: Any]? {
-        (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
-    }
-
-    private static func command(in text: String) -> String? {
-        (root(text)?["statusLine"] as? [String: Any])?["command"] as? String
-    }
-
-    // Edits the text instead of re-encoding it, so the rest of the file keeps its order and spacing.
-    static func inserting(_ command: String, into text: String) throws -> String {
-        guard let object = root(text), let brace = text.firstIndex(of: "{") else { throw Problem.unreadable }
-        guard object["statusLine"] == nil else { throw Problem.alreadySet }
-        let quoted = String(decoding: try JSONEncoder().encode(command), as: UTF8.self)
-        var result = text
-        result.insert(contentsOf: "\n  \"statusLine\": {\"type\": \"command\", \"command\": \(quoted)}"
-            + (object.isEmpty ? "\n" : ","), at: text.index(after: brace))
-        guard Self.command(in: result) == command else { throw Problem.unreadable }
-        return result
-    }
-
-    static func removing(_ text: String) throws -> String {
-        guard let command = command(in: text), command.contains("SideSlab/statusline.sh") else { return text }
-        let quoted = String(decoding: try JSONEncoder().encode(command), as: UTF8.self)
-        let entry = "\n  \"statusLine\": {\"type\": \"command\", \"command\": \(quoted)}"
-        for candidate in [entry + ",", entry + "\n", entry] where text.contains(candidate) {
-            let result = text.replacingOccurrences(of: candidate, with: "")
-            if let object = root(result), object["statusLine"] == nil { return result }
-        }
-        throw Problem.unreadable
     }
 }
 
@@ -202,48 +120,64 @@ actor TokenCounter {
     var total: Int { totals.values.reduce(0, +) }
 }
 
+/// A Claude login. The first is the one `claude` uses in Terminal. Others live in their own folder,
+/// so signing in to one never signs you out of another.
+struct Account: Identifiable, Equatable {
+    var folder: String? // nil for the Terminal login
+    var email: String?
+    var usage: Usage?
+    var checked = false
+
+    var id: String { folder ?? "" }
+    var name: String { email ?? (folder == nil ? "Terminal account" : "Added account") }
+    var environment: [String: String] { folder.map { ["CLAUDE_CONFIG_DIR": $0] } ?? [:] }
+}
+
 @MainActor
 final class ClaudeStore: ObservableObject {
     @Published private(set) var agents: [Agent] = []
-    @Published private(set) var limits: Limits.Rates?
-    @Published private(set) var limitsDate: Date?
-    @Published private(set) var limitsOn = StatusLine.isOn
+    @Published private(set) var accounts = [Account()] + Prefs.shared.accountFolders.map { Account(folder: $0) }
     @Published private(set) var tokens: Int?
     @Published private(set) var problem: String?
 
+    /// Called when an agent starts waiting for you.
+    var onNeed: (() -> Void)?
+
     private let counter = TokenCounter()
     private var alerted: Set<String>?
-    private var loading = false
+    private var loadingAgents = false
+    private var loadingUsage = false
+    private var usageDate = Date.distantPast
+    private var agentsDate = Date.distantPast
+    private var lastHint = ""
 
-    func refresh(includingTokens: Bool) async {
-        guard !loading else { return }
-        loading = true
-        defer { loading = false }
-        readLimits()
-        await readAgents()
-        if includingTokens { tokens = await counter.today() }
+    // MARK: Agents
+
+    /// Asks Claude Code only when a session's status changed, or after 30 seconds, to stay light in the background.
+    func watchAgents() async {
+        let hint = await Task.detached(priority: .utility) { Self.hint() }.value
+        guard hint != lastHint || Date.now.timeIntervalSince(agentsDate) >= 30 else { return }
+        lastHint = hint
+        await refreshAgents()
     }
 
-    func readLimits() {
-        limitsOn = StatusLine.isOn
-        guard limitsOn, let data = try? Data(contentsOf: StatusLine.saved) else { limits = nil; limitsDate = nil; return }
-        limits = try? JSONDecoder().decode(Limits.self, from: data).rate_limits
-        limitsDate = try? StatusLine.saved.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    /// Statuses from Claude Code's session files. Only used to notice a change, never shown.
+    private nonisolated static func hint() -> String {
+        struct Session: Decodable { var pid: Int?; var status: String?; var waitingFor: String? }
+        let folder = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/sessions")
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.pathExtension == "json" }.compactMap {
+            guard let data = try? Data(contentsOf: $0), let s = try? JSONDecoder().decode(Session.self, from: data) else { return nil }
+            return "\(s.pid ?? 0) \(s.status ?? "") \(s.waitingFor ?? "")"
+        }.sorted().joined(separator: "\n")
     }
 
-    func setLimits(on: Bool) {
-        do {
-            on ? try StatusLine.turnOn() : try StatusLine.turnOff()
-        } catch StatusLine.Problem.alreadySet {
-            Notifier.explain("You already have a status line", "Claude Code allows one status line, and SideSlab won't replace yours. Remove it from ~/.claude/settings.json to show limits here.")
-        } catch {
-            Notifier.explain("Couldn't change Claude Code's settings", "Check that ~/.claude/settings.json is valid JSON, then try again.")
-        }
-        readLimits()
-    }
-
-    private func readAgents() async {
+    func refreshAgents() async {
+        guard !loadingAgents else { return }
+        loadingAgents = true
+        defer { loadingAgents = false }
         guard let claude = Shell.find("claude") else { problem = "Claude Code isn't installed."; return }
+        agentsDate = .now
         do {
             agents = try Agent.parse(await Shell.run(claude, ["agents", "--json"]))
             problem = nil
@@ -253,22 +187,147 @@ final class ClaudeStore: ObservableObject {
         }
         let waiting = agents.filter { $0.need == .you }
         // Stay quiet about agents that were already waiting when the app started.
-        if let alerted, Prefs.shared.alertAgents {
-            for agent in waiting where !alerted.contains(agent.id) { Notifier.post(agent.title, agent.detail) }
+        if let alerted {
+            let new = waiting.filter { !alerted.contains($0.id) }
+            if Prefs.shared.alertAgents { for agent in new { Notifier.post(agent.title, agent.detail) } }
+            if !new.isEmpty { onNeed?() }
         }
         alerted = Set(waiting.map(\.id))
     }
 
+    // MARK: Usage
+
+    /// Takes a few seconds, so it runs at most every two minutes unless forced.
+    func refreshUsage(force: Bool = false) async {
+        guard !loadingUsage, force || Date.now.timeIntervalSince(usageDate) > 120, let claude = Shell.find("claude") else { return }
+        loadingUsage = true
+        defer { loadingUsage = false }
+        async let counted = counter.today()
+        await withTaskGroup(of: Account.self) { group in
+            for account in accounts { group.addTask { await Self.read(account, with: claude) } }
+            for await account in group {
+                if let i = accounts.firstIndex(where: { $0.id == account.id }) { accounts[i] = account }
+            }
+        }
+        tokens = await counted
+        usageDate = .now
+    }
+
+    private nonisolated static func read(_ old: Account, with claude: String) async -> Account {
+        struct Login: Decodable { var loggedIn: Bool?; var email: String? }
+        var account = old
+        account.checked = true
+        // Signed out makes this command fail, so no answer also means signed out.
+        let login = (try? await Shell.run(claude, ["auth", "status", "--json"], extra: old.environment))
+            .flatMap { try? JSONDecoder().decode(Login.self, from: Data($0.utf8)) }
+        guard login?.loggedIn == true else { return Account(folder: old.folder, checked: true) }
+        if account.email != login?.email { account.usage = nil }
+        account.email = login?.email
+        // Runs outside any project and skips hooks, plugins and logs. The command itself uses no tokens.
+        if let text = try? await Shell.run(claude, [
+            "-p", "/usage", "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config",
+        ], timeout: 30, extra: old.environment) {
+            let found = Usage(text)
+            if found.session != nil || found.week != nil { account.usage = found }
+        }
+        return account
+    }
+
+    // MARK: Accounts
+
+    func addAccount() {
+        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SideSlab/accounts/\(UUID().uuidString.prefix(8))").path
+        do {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        } catch { return Notifier.explain("Couldn't add an account", error.localizedDescription) }
+        let account = Account(folder: folder)
+        Prefs.shared.accountFolders.append(folder)
+        accounts.append(account)
+        signIn(account)
+    }
+
+    /// Claude Code's own sign-in, in Terminal. SideSlab never sees the password or the login.
+    func signIn(_ account: Account) {
+        guard let claude = Shell.find("claude") else { return }
+        let place = account.folder.map { "export CLAUDE_CONFIG_DIR=\(Self.quoted($0))\n" } ?? ""
+        Self.runInTerminal(place + "\(Self.quoted(claude)) auth login --claudeai && echo 'Signed in. You can close this window.'")
+    }
+
+    func remove(_ account: Account) async {
+        guard let folder = account.folder, Prefs.shared.accountFolders.contains(folder) else { return }
+        accounts.removeAll { $0.id == account.id }
+        Prefs.shared.accountFolders.removeAll { $0 == folder }
+        if let claude = Shell.find("claude") { _ = try? await Shell.run(claude, ["auth", "logout"], extra: account.environment) }
+        try? FileManager.default.trashItem(at: URL(fileURLWithPath: folder), resultingItemURL: nil)
+    }
+
+    // MARK: Opening
+
+    static func open(_ agent: Agent) {
+        if let url = app(for: agent)?.bundleURL {
+            // activate() is ignored when another app is in front. This isn't.
+            let how = NSWorkspace.OpenConfiguration()
+            how.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: how)
+        } else if let id = agent.jobId, id.wholeMatch(of: #/[\w-]+/#) != nil, let claude = Shell.find("claude") {
+            // Background agents have no window, so attach to them in a new one.
+            runInTerminal("exec \(quoted(claude)) attach \(id)")
+        } else { NSSound.beep() }
+    }
+
+    static func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+    /// Opening a .command file needs no permission, unlike scripting Terminal.
+    private static func runInTerminal(_ script: String) {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("SideSlab-\(UUID().uuidString.prefix(8)).command")
+        do {
+            try "#!/bin/sh\nrm -f \"$0\"\n\(script)\n".write(to: file, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+            NSWorkspace.shared.open(file)
+        } catch { NSSound.beep() }
+    }
+
     /// The app an agent runs in: its terminal, editor or the Claude app.
     static func app(for agent: Agent) -> NSRunningApplication? {
-        var pid = agent.pid ?? 0
-        for _ in 0..<12 where pid > 1 {
-            if let app = NSRunningApplication(processIdentifier: pid), app.activationPolicy == .regular { return app }
-            var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
-            var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
-            guard sysctl(&query, 4, &info, &size, nil, 0) == 0, size > 0 else { return nil }
-            pid = info.kp_eproc.e_ppid
+        guard let pid = agent.pid, pid > 1 else { return nil }
+        let all = processes()
+        let line = ancestors(of: pid, in: all)
+        if let app = line.lazy.compactMap(window).first { return app }
+        // tmux, herdr and similar keep sessions in a background process. Its window belongs to another copy of the same program.
+        guard agent.jobId == nil, let host = line.last, let name = all[host]?.name else { return nil }
+        for (other, info) in all where info.name == name && other != host {
+            if let app = ancestors(of: other, in: all).lazy.compactMap(window).first { return app }
         }
         return nil
+    }
+
+    private static func window(_ pid: Int32) -> NSRunningApplication? {
+        NSRunningApplication(processIdentifier: pid).flatMap { $0.activationPolicy == .regular ? $0 : nil }
+    }
+
+    /// From the process itself up to the one launchd started.
+    nonisolated static func ancestors(of pid: Int32, in all: [Int32: (parent: Int32, name: String)]) -> [Int32] {
+        var line: [Int32] = [], next = pid
+        while next > 1, let info = all[next], !line.contains(next) {
+            line.append(next)
+            next = info.parent
+        }
+        return line
+    }
+
+    private static func processes() -> [Int32: (parent: Int32, name: String)] {
+        var query = [CTL_KERN, KERN_PROC, KERN_PROC_ALL], size = 0
+        guard sysctl(&query, 3, nil, &size, nil, 0) == 0 else { return [:] }
+        let stride = MemoryLayout<kinfo_proc>.stride
+        var list = [kinfo_proc](repeating: kinfo_proc(), count: size / stride + 32) // room for new ones
+        size = list.count * stride
+        guard sysctl(&query, 3, &list, &size, nil, 0) == 0 else { return [:] }
+        var all: [Int32: (parent: Int32, name: String)] = [:]
+        for info in list.prefix(size / stride) {
+            let name = withUnsafeBytes(of: info.kp_proc.p_comm) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
+            all[info.kp_proc.p_pid] = (info.kp_eproc.e_ppid, name)
+        }
+        return all
     }
 }

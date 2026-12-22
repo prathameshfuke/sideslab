@@ -1,5 +1,14 @@
 import Foundation
 
+enum Net {
+    /// Keeps nothing in memory or on disk between requests.
+    static let session: URLSession = {
+        let setup = URLSessionConfiguration.ephemeral
+        setup.urlCache = nil
+        return URLSession(configuration: setup)
+    }()
+}
+
 /// Read-only client for GitHub's hosted MCP server.
 struct GitHubMCP {
     enum Problem: Error { case refused, failed }
@@ -22,11 +31,21 @@ struct GitHubMCP {
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": ["name": tool, "arguments": arguments],
         ])
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Net.session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw Problem.refused }
         guard status == 200 else { throw Problem.failed }
         return try Self.unwrap(data)
+    }
+
+    /// Your notifications. These come from GitHub's regular API, because its MCP server asks for an extra permission to read them.
+    func news() async throws -> [News] {
+        var request = URLRequest(url: URL(string: "https://api.github.com/notifications?all=true&per_page=30")!, timeoutInterval: 20)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (data, response) = try await Net.session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw Problem.failed }
+        return try JSONDecoder().decode([News].self, from: data)
     }
 
     /// The reply is JSON, either bare or inside a server-sent event.
@@ -72,22 +91,94 @@ struct RepoRuns: Identifiable, Equatable {
     var short: String { name.split(separator: "/").last.map(String.init) ?? name }
 }
 
-struct Review: Decodable, Identifiable {
+struct News: Decodable, Identifiable {
+    struct Subject: Decodable { var title: String; var type: String; var url: String? }
+    struct Repo: Decodable { var name: String; var html_url: String }
+
+    var id: String
+    var reason: String
+    var unread: Bool
+    var updated_at: String?
+    var subject: Subject
+    var repository: Repo
+
+    var number: Int? {
+        guard ["PullRequest", "Issue"].contains(subject.type) else { return nil }
+        return subject.url?.split(separator: "/").last.flatMap { Int($0) }
+    }
+
+    /// The API gives an address for programs, so build the one for people.
+    var link: String {
+        switch subject.type {
+        case "PullRequest": return number.map { "\(repository.html_url)/pull/\($0)" } ?? repository.html_url
+        case "Issue": return number.map { "\(repository.html_url)/issues/\($0)" } ?? repository.html_url
+        case "Release": return repository.html_url + "/releases"
+        case "CheckSuite": return repository.html_url + "/actions"
+        default: return repository.html_url
+        }
+    }
+
+    var what: String {
+        if subject.type == "Release" { return "New release" }
+        switch reason {
+        case "mention", "team_mention": return "Mentioned you"
+        case "review_requested": return "Wants your review"
+        case "assign": return "Assigned to you"
+        case "comment": return "New reply"
+        case "ci_activity": return "Build finished"
+        case "state_change": return "Status changed"
+        case "security_alert": return "Security alert"
+        case "author": return "Activity on yours"
+        default: return "Activity"
+        }
+    }
+}
+
+struct PullRequest: Decodable, Identifiable {
     var id: Int
     var number: Int
     var title: String
     var html_url: String
     var repository_url: String?
+    var draft: Bool?
+    var comments: Int?
+    var updated_at: String?
     var repo: String { repository_url?.split(separator: "/").last.map(String.init) ?? "" }
+
+    enum Status: String, CaseIterable {
+        case review = "Needs your review", failing = "Checks failing", changes = "Changes requested"
+        case approved = "Approved", waiting = "Waiting for review", draft = "Drafts"
+        var needsYou: Bool { self == .review || self == .failing || self == .changes }
+    }
+
+    struct Group: Identifiable {
+        var status: Status
+        var items: [PullRequest]
+        var id: Status { status }
+    }
+
+    /// Puts each pull request in one group: the first that applies, starting with what needs you.
+    static func grouped(review: [PullRequest], mine: [PullRequest], failing: Set<Int>, changes: Set<Int>, approved: Set<Int>) -> [Group] {
+        var groups = Dictionary(grouping: mine) { pull -> Status in
+            if pull.draft == true { return .draft }
+            if failing.contains(pull.id) { return .failing }
+            if changes.contains(pull.id) { return .changes }
+            return approved.contains(pull.id) ? .approved : .waiting
+        }
+        groups[.review] = review.isEmpty ? nil : review
+        return Status.allCases.compactMap { status in groups[status].map { Group(status: status, items: $0) } }
+    }
 }
 
 @MainActor
 final class GitHubStore: ObservableObject {
-    @Published private(set) var repos: [RepoRuns] = []
-    @Published private(set) var reviews: [Review] = []
+    @Published private(set) var repos: [RepoRuns]?
+    @Published private(set) var pulls: [PullRequest.Group]?
+    @Published private(set) var news: [News]?
     @Published private(set) var choices: [String] = []
     @Published private(set) var problem: String?
-    @Published private(set) var loaded = false
+    /// True when you have to do something, false when GitHub just didn't answer.
+    @Published private(set) var needsSetup = false
     @Published private(set) var log: (title: String, text: String)?
 
     private var token: (account: String, value: String)?
@@ -95,49 +186,80 @@ final class GitHubStore: ObservableObject {
     private var refreshed = Date.distantPast
     private var loading = false
 
-    private struct Page<T: Decodable>: Decodable { var items: [T] }
-    private struct RunPage: Decodable { var workflow_runs: [Run] }
+    // GitHub leaves the list out when it's empty.
+    struct Page<T: Decodable>: Decodable { var items: [T]? }
+    private struct RunPage: Decodable { var workflow_runs: [Run]? }
     private struct Repo: Decodable { var full_name: String }
 
+    /// Builds, pull requests and news load on their own, so one failing never hides the others.
     func refresh(olderThan age: TimeInterval) async {
         guard !loading, Date.now.timeIntervalSince(refreshed) > age else { return }
         loading = true
-        defer { loading = false }
-        do {
-            let github = try await client()
-            let names = try await watched(github)
-            async let waiting = github.call(
-                "search_pull_requests", ["query": "is:open review-requested:@me", "perPage": 20], as: Page<Review>.self)
-            let found = await withTaskGroup(of: RepoRuns?.self) { group in
-                for name in names { group.addTask { await Self.runs(github, name) } }
-                var all: [String: RepoRuns] = [:]
-                for await repo in group { if let repo { all[repo.name] = repo } }
-                return names.compactMap { all[$0] }
-            }
-            reviews = try await waiting.items
-            repos = found
-            loaded = true
-            problem = nil
-            refreshed = .now
-            alert()
-        } catch GitHubMCP.Problem.refused {
+        defer { loading = false; refreshed = .now }
+        let github: GitHubMCP
+        do { github = try await client() } catch {
+            needsSetup = true
+            problem = (error as? Setup)?.message ?? "Run gh auth login in Terminal to connect GitHub."
+            return
+        }
+        async let builds = attempt { try await self.loadBuilds(github) }
+        async let pulls = attempt { try await self.loadPulls(github) }
+        async let latest = attempt { self.news = try await github.news() }
+        let failures = await [builds, pulls, latest].compactMap { $0 }
+        needsSetup = failures.contains { if case GitHubMCP.Problem.refused = $0 { return true } else { return false } }
+        if needsSetup {
             token = nil
             problem = "GitHub refused the login. Run gh auth refresh in Terminal."
-        } catch let setup as Setup {
-            problem = setup.message
-        } catch {
-            problem = "Couldn't reach GitHub. It'll try again shortly."
+        } else {
+            problem = failures.isEmpty ? nil : "It'll try again in a minute."
         }
+    }
+
+    private func attempt(_ work: @MainActor () async throws -> Void) async -> Error? {
+        do { try await work(); return nil } catch { return error }
+    }
+
+    private func loadBuilds(_ github: GitHubMCP) async throws {
+        let names = try await watched(github)
+        let found = await withTaskGroup(of: (String, RepoRuns?, Bool).self) { group in
+            for name in names {
+                group.addTask {
+                    do { return (name, try await Self.runs(github, name), true) } catch { return (name, nil, false) }
+                }
+            }
+            var all: [String: (runs: RepoRuns?, worked: Bool)] = [:]
+            for await (name, runs, worked) in group { all[name] = (runs, worked) }
+            return all
+        }
+        if !names.isEmpty, !found.values.contains(where: \.worked) { throw GitHubMCP.Problem.failed }
+        // Keep what's known about a repo that didn't answer this time.
+        repos = names.compactMap { name in
+            found[name]?.worked == true ? found[name]?.runs : repos?.first { $0.name == name }
+        }
+        alert()
+    }
+
+    private func loadPulls(_ github: GitHubMCP) async throws {
+        async let review = Self.pulls(github, "review-requested:@me")
+        async let mine = Self.pulls(github, "author:@me")
+        async let failing = Self.pulls(github, "author:@me status:failure")
+        async let changes = Self.pulls(github, "author:@me review:changes_requested")
+        async let approved = Self.pulls(github, "author:@me review:approved")
+        pulls = try await PullRequest.grouped(
+            review: review, mine: mine, failing: Set(failing.map(\.id)),
+            changes: Set(changes.map(\.id)), approved: Set(approved.map(\.id)))
     }
 
     func forget() {
         token = nil
         refreshed = .distantPast
         alerted = nil
-        repos = []
-        reviews = []
+        repos = nil
+        pulls = nil
+        news = nil
         choices = []
-        loaded = false
+        problem = nil
+        refreshed = .distantPast
     }
 
     func loadChoices() async {
@@ -145,7 +267,7 @@ final class GitHubStore: ObservableObject {
               let page = try? await github.call("search_repositories", [
                 "query": "user:\(token?.account ?? "")", "sort": "updated", "order": "desc", "perPage": 50,
               ], as: Page<Repo>.self) else { return }
-        choices = page.items.map(\.full_name)
+        choices = (page.items ?? []).map(\.full_name)
     }
 
     func showLog(_ repo: RepoRuns, _ run: Run) async {
@@ -202,10 +324,14 @@ final class GitHubStore: ObservableObject {
         guard let gh = Shell.find("gh") else {
             throw Setup(message: "Install GitHub's gh tool from cli.github.com, then run gh auth login.")
         }
-        let accounts = await Self.accounts()
-        let chosen = Prefs.shared.githubAccount
-        guard let account = accounts.contains(chosen) ? chosen : accounts.first,
-              let value = try? await Shell.run(gh, ["auth", "token", "-u", account]) else {
+        // Reading the token works offline. Listing accounts doesn't, so only do that when none is chosen.
+        var account = Prefs.shared.githubAccount
+        var value = account.isEmpty ? nil : try? await Shell.run(gh, ["auth", "token", "-u", account])
+        if value == nil, let first = await Self.accounts().first {
+            account = first
+            value = try? await Shell.run(gh, ["auth", "token", "-u", first])
+        }
+        guard let value else {
             throw Setup(message: "Run gh auth login in Terminal to connect GitHub.")
         }
         // Held in memory only.
@@ -219,19 +345,26 @@ final class GitHubStore: ObservableObject {
         let since = Date.now.addingTimeInterval(-30 * 86400).formatted(.iso8601.year().month().day())
         return try await github.call("search_repositories", [
             "query": "user:\(token?.account ?? "") pushed:>=\(since)", "sort": "updated", "order": "desc", "perPage": 8,
-        ], as: Page<Repo>.self).items.map(\.full_name)
+        ], as: Page<Repo>.self).items?.map(\.full_name) ?? []
     }
 
-    private nonisolated static func runs(_ github: GitHubMCP, _ name: String) async -> RepoRuns? {
+    private nonisolated static func pulls(_ github: GitHubMCP, _ filter: String) async throws -> [PullRequest] {
+        try await github.call("search_pull_requests", ["query": "is:open archived:false " + filter, "perPage": 50],
+                              as: Page<PullRequest>.self).items ?? []
+    }
+
+    private nonisolated static func runs(_ github: GitHubMCP, _ name: String) async throws -> RepoRuns? {
         let parts = name.split(separator: "/").map(String.init)
-        guard parts.count == 2, let page = try? await github.call("actions_list", [
+        guard parts.count == 2 else { return nil }
+        let page = try await github.call("actions_list", [
             "method": "list_workflow_runs", "owner": parts[0], "repo": parts[1], "perPage": 5,
-        ], as: RunPage.self), !page.workflow_runs.isEmpty else { return nil }
-        return RepoRuns(name: name, runs: Array(page.workflow_runs.prefix(5)))
+        ], as: RunPage.self)
+        guard let runs = page.workflow_runs, !runs.isEmpty else { return nil }
+        return RepoRuns(name: name, runs: Array(runs.prefix(5)))
     }
 
     private func alert() {
-        let failed = repos.compactMap { repo in repo.runs.first.flatMap { $0.outcome == .failed ? (repo, $0) : nil } }
+        let failed = (repos ?? []).compactMap { repo in repo.runs.first.flatMap { $0.outcome == .failed ? (repo, $0) : nil } }
         if let alerted, Prefs.shared.alertBuilds {
             for (repo, run) in failed where !alerted.contains(run.id) {
                 Notifier.post("\(repo.short) failed", run.display_title ?? "Build failed", link: run.html_url)

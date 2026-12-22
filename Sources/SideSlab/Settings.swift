@@ -8,6 +8,7 @@ struct SettingsView: View {
         TabView {
             GeneralSettings(model: model).tabItem { Label("General", systemImage: "gearshape") }
             TabSettings(model: model).tabItem { Label("Tabs", systemImage: "square.grid.2x2") }
+            ClaudeSettings(store: model.claude).tabItem { Label("Claude", systemImage: "gauge.with.dots.needle.50percent") }
             GitHubSettings(model: model, store: model.github).tabItem { Label("GitHub", systemImage: "arrow.triangle.branch") }
             AlertSettings().tabItem { Label("Alerts", systemImage: "bell") }
         }
@@ -121,7 +122,6 @@ private struct ShortcutRow: View {
 private struct TabSettings: View {
     let model: AppModel
     @ObservedObject private var prefs = Prefs.shared
-    @State private var showsLimits = StatusLine.isOn
 
     var body: some View {
         Form {
@@ -131,17 +131,6 @@ private struct TabSettings: View {
                         Label(tab.title, systemImage: tab.symbol)
                     }
                     .disabled(prefs.tabs == [tab])
-                }
-            }
-            Section("Claude") {
-                Toggle(isOn: $showsLimits) {
-                    Text("Show usage limits")
-                    Text("Adds a status line to Claude Code's settings, after backing them up.")
-                }
-                .onChange(of: showsLimits) { _, on in
-                    guard on != StatusLine.isOn else { return }
-                    model.claude.setLimits(on: on)
-                    showsLimits = StatusLine.isOn
                 }
             }
             Section("Focus timer") {
@@ -157,6 +146,39 @@ private struct TabSettings: View {
     }
 }
 
+private struct ClaudeSettings: View {
+    @ObservedObject var store: ClaudeStore
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(store.accounts) { account in
+                    LabeledContent {
+                        if account.checked, account.email == nil { Button("Sign in") { store.signIn(account) } }
+                        if account.folder != nil { Button("Remove") { Task { await store.remove(account) } } }
+                    } label: {
+                        Text(account.name)
+                        Text(account.folder == nil ? "What claude uses in Terminal" : account.email != nil ? "Only used to show usage"
+                             : account.checked ? "Not signed in" : "Checking…")
+                    }
+                }
+                HStack {
+                    Button("Add account…") { store.addAccount() }
+                    Button("Check again") { Task { await store.refreshUsage(force: true) } }
+                }
+            } header: { Text("Accounts") } footer: {
+                Text("Use a different account in the Claude app? Add it here to see both. Claude Code's sign-in opens in Terminal, and your Terminal account stays signed in.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .task { await store.refreshUsage() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // Coming back from signing in.
+            if store.accounts.contains(where: { $0.email == nil }) { Task { await store.refreshUsage(force: true) } }
+        }
+    }
+}
+
 private struct GitHubSettings: View {
     let model: AppModel
     @ObservedObject var store: GitHubStore
@@ -167,7 +189,9 @@ private struct GitHubSettings: View {
     var body: some View {
         Form {
             Section("Account") {
-                if accounts.isEmpty {
+                if accounts.isEmpty, !prefs.githubAccount.isEmpty {
+                    LabeledContent("Signed in as", value: prefs.githubAccount)
+                } else if accounts.isEmpty {
                     Text("Install GitHub's gh tool and run gh auth login in Terminal. SideSlab uses that login and never saves your token.")
                         .foregroundStyle(.secondary)
                 } else {
@@ -246,8 +270,14 @@ private struct AlertSettings: View {
                 Toggle("An agent needs me", isOn: $prefs.alertAgents)
                 Toggle("A focus session or break ends", isOn: $prefs.alertTimer)
             }
+            Section("Slide out when") {
+                Toggle(isOn: $prefs.popAgents) {
+                    Text("An agent needs me")
+                    Text("Closes after a few seconds and never takes the keyboard.")
+                }
+            }
             Section {
-                Text("Builds are checked every 2 minutes and agents every 30 seconds while these are on.").foregroundStyle(.secondary)
+                Text("Builds are checked every 2 minutes. Agents are checked every few seconds.").foregroundStyle(.secondary)
             }
         }
     }
@@ -264,7 +294,7 @@ private final class Updates: ObservableObject {
         struct Release: Decodable { var tag_name: String }
         message = "Checking…"
         let url = URL(string: "https://api.github.com/repos/prathameshfuke/sideslab/releases/latest")!
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
+        guard let (data, _) = try? await Net.session.data(from: url),
               let release = try? JSONDecoder().decode(Release.self, from: data) else { message = "Couldn't check. Try again"; return }
         let latest = release.tag_name.trimmingCharacters(in: .letters)
         if latest.compare(Self.current, options: .numeric) == .orderedDescending {

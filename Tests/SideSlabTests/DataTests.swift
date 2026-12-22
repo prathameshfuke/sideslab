@@ -16,27 +16,31 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(agents.first { $0.id == "d" }?.title, "shop")
     }
 
-    func testLimitsAreDroppedAfterTheWindowResets() throws {
-        let json = #"{"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":1000}}}"#
-        let limits = try JSONDecoder().decode(Limits.self, from: Data(json.utf8))
-        XCTAssertEqual(limits.rate_limits?.five_hour?.percent(now: Date(timeIntervalSince1970: 999)), 23.5)
-        XCTAssertNil(limits.rate_limits?.five_hour?.percent(now: Date(timeIntervalSince1970: 1001)))
-        XCTAssertNil(limits.rate_limits?.seven_day)
+    func testUsageIsReadFromClaudeCodesReply() {
+        let usage = Usage("""
+        You are currently using your subscription to power your Claude Code usage
+
+        Current session: 13% used · 1h of 5h · resets Dec 22 at 8:20pm (Asia/Calcutta)
+        Current week (all models): 36.5% used · day 3 of 7 · resets Dec 26 at 4:30pm (Asia/Calcutta)
+        Current week (Opus): 90% used
+        """)
+        XCTAssertEqual(usage.session, .init(percent: 13, resets: "Dec 22 at 8:20pm"))
+        XCTAssertEqual(usage.week, .init(percent: 36.5, resets: "Dec 26 at 4:30pm"))
+        XCTAssertEqual(Usage("Current session: 0% used").session, .init(percent: 0, resets: ""))
+        XCTAssertNil(Usage("Please log in").session)
     }
 
-    func testStatusLineEditLeavesTheRestOfTheFileAlone() throws {
-        let command = "/bin/sh '/Users/me/Library/Application Support/SideSlab/statusline.sh'"
-        for original in ["{\n  \"theme\": \"dark\",\n  \"env\": {\"A\": \"1\"}\n}\n", "{}"] {
-            let edited = try StatusLine.inserting(command, into: original)
-            XCTAssertNotEqual(edited, original)
-            XCTAssertEqual(try StatusLine.removing(edited), original)
-        }
+    func testAncestorsStopAtLaunchdAndSurviveLoops() {
+        let all: [Int32: (parent: Int32, name: String)] = [
+            30: (20, "claude"), 20: (10, "zsh"), 10: (1, "tmux"), 5: (6, "a"), 6: (5, "b"),
+        ]
+        XCTAssertEqual(ClaudeStore.ancestors(of: 30, in: all), [30, 20, 10])
+        XCTAssertEqual(ClaudeStore.ancestors(of: 5, in: all), [5, 6])
+        XCTAssertEqual(ClaudeStore.ancestors(of: 99, in: all), [])
     }
 
-    func testStatusLineNeverReplacesAnother() {
-        XCTAssertThrowsError(try StatusLine.inserting("x", into: #"{"statusLine":{"type":"command","command":"mine"}}"#))
-        XCTAssertThrowsError(try StatusLine.inserting("x", into: "{ not json"))
-        XCTAssertEqual(try StatusLine.removing(#"{"statusLine":{"command":"mine"}}"#), #"{"statusLine":{"command":"mine"}}"#)
+    @MainActor func testShellQuoting() {
+        XCTAssertEqual(ClaudeStore.quoted("/a b/it's"), #"'/a b/it'\''s'"#)
     }
 
     func testTokensCountEachReplyOnceAndOnlyToday() async {
@@ -66,6 +70,28 @@ final class DataTests: XCTestCase {
         XCTAssertThrowsError(try GitHubMCP.unwrap(Data("nonsense".utf8)))
     }
 
+    func testEachPullRequestLandsInOneGroup() {
+        func pull(_ id: Int, draft: Bool = false) -> PullRequest { PullRequest(id: id, number: id, title: "", html_url: "", draft: draft) }
+        let groups = PullRequest.grouped(
+            review: [pull(9)], mine: [pull(1), pull(2), pull(3), pull(4), pull(5, draft: true)],
+            failing: [2, 5], changes: [2, 3], approved: [4])
+        XCTAssertEqual(groups.map(\.status), [.review, .failing, .changes, .approved, .waiting, .draft])
+        XCTAssertEqual(groups.map { $0.items.map(\.id) }, [[9], [2], [3], [4], [1], [5]])
+    }
+
+    func testNewsLinksOpenThePageForPeople() throws {
+        let news = try JSONDecoder().decode([News].self, from: Data("""
+        [{"id":"1","reason":"mention","unread":true,"updated_at":"2026-12-22T06:02:15Z",
+          "subject":{"title":"Fix it","type":"PullRequest","url":"https://api.github.com/repos/a/b/pulls/12"},
+          "repository":{"name":"b","html_url":"https://github.com/a/b"}},
+         {"id":"2","reason":"ci_activity","unread":false,"subject":{"title":"Failed","type":"CheckSuite","url":null},
+          "repository":{"name":"b","html_url":"https://github.com/a/b"}}]
+        """.utf8))
+        XCTAssertEqual(news.map(\.link), ["https://github.com/a/b/pull/12", "https://github.com/a/b/actions"])
+        XCTAssertEqual(news.map(\.number), [12, nil])
+        XCTAssertEqual(news[0].what, "Mentioned you")
+    }
+
     func testRunOutcomes() {
         func outcome(_ status: String, _ conclusion: String?) -> Run.Outcome { Run(id: 1, status: status, conclusion: conclusion).outcome }
         XCTAssertEqual(outcome("completed", "success"), .passed)
@@ -93,6 +119,12 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(ports, [Port(number: 3000, process: "node"), Port(number: 5432, process: "postgres")])
     }
 
+    func testAProgramWithManyPortsTakesOneRow() {
+        let many = (1...6).map { Port(number: 4000 + $0, process: "busy") }
+        XCTAssertEqual(Port.grouped(many + [Port(number: 3000, process: "node")]),
+                       [Port(number: 4001, process: "busy", count: 6), Port(number: 3000, process: "node")])
+    }
+
     // MARK: Day, music and settings
 
     func testOnlyKnownCallLinksAreOffered() {
@@ -104,6 +136,12 @@ final class DataTests: XCTestCase {
         let track = MusicStore.Track("playing\nSong\nArtist\n30,5\n61000", lengthInMilliseconds: true, read: .now)
         XCTAssertEqual(track?.position, 30.5)
         XCTAssertEqual(track?.length, 61)
+        XCTAssertEqual(track?.album, "")
+        let full = MusicStore.Track("paused\nS\nA\n1\n2\nAlbum\ntrue\nfalse\nhttps://i.scdn.co/image/x", lengthInMilliseconds: false)
+        XCTAssertEqual(full?.album, "Album")
+        XCTAssertEqual(full?.shuffles, true)
+        XCTAssertEqual(full?.repeats, false)
+        XCTAssertEqual(full?.art?.host(), "i.scdn.co")
         XCTAssertNil(MusicStore.Track("stopped", lengthInMilliseconds: true))
     }
 

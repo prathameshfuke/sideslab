@@ -20,12 +20,17 @@ final class EdgePanel: NSPanel {
     override func constrainFrameRect(_ rect: NSRect, to screen: NSScreen?) -> NSRect { rect }
 }
 
+/// Reacts to the first click. By default macOS spends it on activating the window.
+private final class ClickThroughView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 /// Owns the windows, the swipe and the springs. The views only read from it.
 @MainActor
 final class Drawer: NSObject, ObservableObject {
-    @Published private(set) var progress: CGFloat = 0
-    @Published private(set) var spread: CGFloat = 0
-    @Published private(set) var height: CGFloat
+    /// Everything that moves, published together so each frame redraws once.
+    struct Pose: Equatable { var progress: CGFloat = 0; var spread: CGFloat = 0; var height: CGFloat }
+    @Published private(set) var pose: Pose
     @Published private(set) var tab: Tab
     /// 1 when the last tab change went right, -1 when it went left.
     @Published private(set) var direction: CGFloat = 1
@@ -38,6 +43,7 @@ final class Drawer: NSObject, ObservableObject {
     var onChange: ((_ isOpen: Bool, _ tab: Tab) -> Void)?
     var isOpen: Bool { open.target == 1 }
 
+    private var progress: CGFloat { pose.progress }
     private let prefs = Prefs.shared
     private let panel = EdgePanel()
     /// Invisible slivers on the screen edges. They receive the opening swipe, so no permission is needed.
@@ -50,6 +56,8 @@ final class Drawer: NSObject, ObservableObject {
     private var link: CADisplayLink?
     private var lastFrame: CFTimeInterval = 0
     private var nextSide: Side?
+    /// Open on its own accord. It leaves by itself and doesn't take the Esc key from the app you're in.
+    private var peeking = false
     private var monitors: [Any] = []
     private var toggleKey: HotKey?
     private var escapeKey: HotKey?
@@ -67,14 +75,15 @@ final class Drawer: NSObject, ObservableObject {
     }
 
     init(content: (Drawer) -> some View) {
-        let first = Prefs.shared.tabs.first ?? .claude
+        let shown = Prefs.shared.tabs
+        let first = shown.contains(Prefs.shared.lastTab) ? Prefs.shared.lastTab : shown.first ?? .claude
         tab = first
-        height = first.height
+        pose = Pose(height: first.height)
         tall = Spring(first.height)
         side = Prefs.shared.side
         super.init()
 
-        let host = NSHostingView(rootView: content(self))
+        let host = ClickThroughView(rootView: content(self))
         host.sizingOptions = []
         host.safeAreaRegions = []
         panel.contentView = host
@@ -99,7 +108,23 @@ final class Drawer: NSObject, ObservableObject {
 
     // MARK: Actions
 
+    /// Slides out without taking the keyboard, then leaves after a few seconds unless the pointer is on it.
+    func peek(_ tab: Tab) {
+        guard !isOpen, !isTracking, !prefs.isHidden(tab) else { return }
+        select(tab)
+        show()
+        peeking = true
+        escapeKey = nil
+        Task { [weak self] in
+            repeat { try? await Task.sleep(for: .seconds(8)) } while self?.isHovered == true
+            if self?.peeking == true { self?.close() }
+        }
+    }
+
+    private var isHovered: Bool { peeking && NSMouseInRect(NSEvent.mouseLocation, panel.frame, false) }
+
     func show(focus: Bool = false) {
+        peeking = false
         nextSide = nil
         if progress == 0 { place(on: Self.pointerScreen) }
         settle(1)
@@ -108,6 +133,7 @@ final class Drawer: NSObject, ObservableObject {
 
     func close() {
         guard isOpen || progress > 0 else { return }
+        peeking = false
         settle(0)
     }
 
@@ -116,9 +142,10 @@ final class Drawer: NSObject, ObservableObject {
     func select(_ tab: Tab) {
         guard tab != self.tab else { return }
         direction = tab.rawValue > self.tab.rawValue ? 1 : -1
-        withAnimation(Self.reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.38, bounce: 0.18)) {
+        withAnimation(Self.reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.42, bounce: 0.2)) {
             self.tab = tab
         }
+        prefs.lastTab = tab
         tall.target = tab.height
         animate()
         onChange?(isOpen, tab)
@@ -261,9 +288,8 @@ final class Drawer: NSObject, ObservableObject {
     }
 
     private func publish() {
-        progress = open.value
-        spread = wide.value
-        height = tall.value
+        let next = Pose(progress: open.value, spread: wide.value, height: tall.value)
+        if next != pose { pose = next }
     }
 
     private func finish() {
@@ -341,6 +367,7 @@ final class Drawer: NSObject, ObservableObject {
             gesture = .tracking
             swallowMomentum = true
             nextSide = nil
+            peeking = false
             open.velocity = 0
             swipeVelocity = 0
             lastSwipe = time
@@ -358,7 +385,7 @@ final class Drawer: NSObject, ObservableObject {
 
     /// Finger distance for a full open.
     private var travel: CGFloat {
-        (side.isVertical ? NotchView.width : height + topInset) * 0.7 / min(2, max(0.5, prefs.sensitivity))
+        (side.isVertical ? NotchView.width : pose.height + topInset) * 0.7 / min(2, max(0.5, prefs.sensitivity))
     }
 
     private func drag(by distance: CGFloat) {

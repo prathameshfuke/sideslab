@@ -28,9 +28,9 @@ enum Tab: Int, CaseIterable, Identifiable {
 
     var height: CGFloat {
         switch self {
-        case .claude, .github: return 244
-        case .day: return 238
-        case .music: return 156
+        case .claude, .github: return 284
+        case .day: return 246
+        case .music: return 212
         case .clipboard: return 232
         }
     }
@@ -38,7 +38,7 @@ enum Tab: Int, CaseIterable, Identifiable {
     /// Tabs with a list need vertical swipes for scrolling.
     var scrolls: Bool { self == .claude || self == .github || self == .clipboard }
 
-    static let maxHeight: CGFloat = 244
+    static let maxHeight: CGFloat = 284
 }
 
 struct NotchView: View {
@@ -50,15 +50,16 @@ struct NotchView: View {
 
     var body: some View {
         let vertical = drawer.side.isVertical
-        let height = drawer.height + drawer.topInset
+        let height = drawer.pose.height + drawer.topInset
         let shape = NotchShape(
-            side: drawer.side, progress: drawer.progress, spread: drawer.spread,
+            side: drawer.side, progress: drawer.pose.progress, spread: drawer.pose.spread,
             length: vertical ? height : Self.width, depth: vertical ? Self.width : height)
         // The content comes into focus just behind the edge of the notch.
-        let shown = min(1, max(0, (drawer.progress - 0.35) / 0.55))
+        let shown = min(1, max(0, (drawer.pose.progress - 0.35) / 0.55))
         ZStack(alignment: drawer.side.alignment) {
             shape.fill(.black)
-            VStack(spacing: 0) {
+            // Pages only exist while the notch is out, so a closed notch holds no views.
+            if drawer.pose.progress > 0 { VStack(spacing: 0) {
                 PageStack(tab: drawer.tab, direction: drawer.direction, model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 TabBar(tab: drawer.tab, tabs: prefs.tabs, select: drawer.select, openSettings: model.openSettings)
@@ -68,9 +69,13 @@ struct NotchView: View {
             .scaleEffect(0.9 + 0.1 * shown, anchor: drawer.side.anchor)
             .offset(drawer.side.outward(by: (1 - shown) * 26))
             .blur(radius: (1 - shown) * 9)
-            .opacity(shown)
+            .opacity(shown) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: drawer.side.alignment)
+        .overlay {
+            // Light catches the rim and fades out where the notch meets the screen edge.
+            shape.stroke(LinearGradient(colors: [.clear, .white.opacity(0.3)], startPoint: drawer.side.anchor, endPoint: drawer.side.far), lineWidth: 1.5)
+        }
         .clipShape(shape)
         .contentShape(shape)
         .contextMenu {
@@ -90,6 +95,15 @@ extension Side {
         case .right: return .trailing
         case .top: return .top
         case .bottom: return .bottom
+        }
+    }
+
+    var far: UnitPoint {
+        switch self {
+        case .left: return .trailing
+        case .right: return .leading
+        case .top: return .bottom
+        case .bottom: return .top
         }
     }
 
@@ -126,7 +140,7 @@ private struct PageStack: View, Equatable {
 
     @ViewBuilder private var page: some View {
         switch tab {
-        case .claude: ClaudePage(store: model.claude)
+        case .claude: ClaudePage(store: model.claude, close: { model.drawer?.close() })
         case .github: GitHubPage(store: model.github, local: model.local, openSettings: model.openSettings)
         case .day: DayPage(calendar: model.calendar, timer: model.timer, awake: model.awake)
         case .music: MusicPage(store: model.music)
@@ -218,20 +232,68 @@ struct Pill: ButtonStyle {
     }
 }
 
+/// A row that lights up under the pointer.
+struct RowPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { Row(configuration: configuration) }
+
+    private struct Row: View {
+        let configuration: Configuration
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .background {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.white)
+                        .opacity(configuration.isPressed ? 0.18 : isHovered ? 0.1 : 0)
+                        .padding(.horizontal, -8)
+                }
+                .scaleEffect(configuration.isPressed ? 0.98 : 1)
+                .animation(.easeOut(duration: 0.14), value: isHovered)
+                .animation(.spring(duration: 0.25, bounce: 0.4), value: configuration.isPressed)
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
+/// A row of fine ticks, like a gauge. The last lit tick grows as the value does.
+struct Ticks: Shape {
+    var value: Double
+    var animatableData: Double { get { value } set { value = newValue } }
+
+    func path(in rect: CGRect) -> Path {
+        let width: CGFloat = 2, count = max(1, Int((rect.width + 3) / 5))
+        let step = count > 1 ? (rect.width - width) / CGFloat(count - 1) : 0
+        let lit = min(1, max(0, value)) * Double(count)
+        var path = Path()
+        for i in 0..<count where Double(i) < lit {
+            let tall = rect.height * min(1, lit - Double(i))
+            path.addRoundedRect(in: CGRect(x: rect.minX + CGFloat(i) * step, y: rect.maxY - tall, width: width, height: tall),
+                                cornerSize: CGSize(width: 1, height: 1))
+        }
+        return path
+    }
+}
+
 struct Meter: View {
     let value: Double
-    var height: CGFloat = 6
+    var height: CGFloat = 9
+    @State private var shown = 0.0
 
     var body: some View {
-        GeometryReader { space in
-            Capsule().fill(Color(white: 0.23))
-                .overlay(alignment: .leading) {
-                    Capsule().fill(.white).frame(width: max(value > 0 ? height : 0, space.size.width * min(1, max(0, value))))
-                }
+        ZStack {
+            Ticks(value: 1).fill(Color(white: 0.25))
+            Ticks(value: shown).fill(.white).shadow(color: .white.opacity(0.45), radius: 3)
         }
         .frame(height: height)
-        .animation(.spring(duration: 0.5, bounce: 0.1), value: value)
+        .onAppear { sweep() }
+        .onChange(of: value) { sweep() }
         .accessibilityHidden(true)
+    }
+
+    private func sweep() {
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { shown = value } else {
+            withAnimation(.spring(duration: 0.8, bounce: 0.15)) { shown = value }
+        }
     }
 }
 

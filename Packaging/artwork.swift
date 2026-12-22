@@ -22,27 +22,48 @@ struct Artwork {
         }
     }
 
-    /// An S cut from a slab by two of the app's own notches, one from each side.
+    /// An S cut from a slab by two of the app's own notches, one from each side, lit from above.
     static func icon(_ c: CGContext, size: CGFloat) {
         c.scaleBy(x: size / 1024, y: size / 1024)
-        let tile = Path(roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824), cornerRadius: 186, style: .continuous)
-        c.addPath(tile.cgPath)
-        c.setFillColor(.black)
-        c.fillPath()
-
-        let slab = CGRect(x: 292, y: 252, width: 440, height: 520)
+        let tile = CGRect(x: 100, y: 100, width: 824, height: 824)
+        let outline = Path(roundedRect: tile, cornerRadius: 186, style: .continuous).cgPath
         c.saveGState()
-        c.addPath(Path(roundedRect: slab, cornerRadius: 118, style: .continuous).cgPath)
-        c.setFillColor(.white)
-        c.fillPath()
-        c.setFillColor(.black)
-        let bar: CGFloat = 104, gap = (slab.height - 3 * bar) / 2
-        for (side, y) in [(Side.right, slab.minY + bar), (.left, slab.minY + 2 * bar + gap)] {
-            let row = CGRect(x: slab.minX - 1, y: y, width: slab.width + 2, height: gap)
-            c.addPath(notch(side, in: row).cgPath)
-            c.fillPath()
-        }
+        c.addPath(outline)
+        c.clip()
+        shade(c, [0.2, 0.05, 0], in: tile)
+        // Doubled because the clip hides the outer half.
+        c.addPath(outline)
+        c.setLineWidth(12)
+        c.replacePathWithStrokedPath()
+        c.clip()
+        shade(c, [0.62, 0.2, 0.1], in: tile)
         c.restoreGState()
+
+        let slab = CGRect(x: 272, y: 232, width: 480, height: 560)
+        let bar: CGFloat = 116, gap = (slab.height - 3 * bar) / 2
+        var letter = Path(roundedRect: slab, cornerRadius: 132, style: .continuous)
+        for (side, y) in [(Side.right, slab.minY + bar), (.left, slab.minY + 2 * bar + gap)] {
+            letter = letter.subtracting(notch(side, in: CGRect(x: slab.minX - 1, y: y, width: slab.width + 2, height: gap)))
+        }
+        // A thick edge below the face, so the letter reads as a solid slab.
+        c.saveGState()
+        c.setShadow(offset: CGSize(width: 0, height: -34 * size / 1024), blur: 60 * size / 1024, color: CGColor(gray: 0, alpha: 1))
+        for depth in stride(from: 30, through: 1, by: -1) {
+            c.addPath(letter.offsetBy(dx: 0, dy: CGFloat(depth)).cgPath)
+            c.setFillColor(CGColor(gray: 0.34, alpha: 1))
+            c.fillPath()
+            c.setShadow(offset: .zero, blur: 0, color: nil)
+        }
+        c.addPath(letter.cgPath)
+        c.clip()
+        shade(c, [1, 0.96, 0.8], in: slab)
+        c.restoreGState()
+    }
+
+    static func shade(_ c: CGContext, _ grays: [CGFloat], in rect: CGRect) {
+        let colors = grays.map { CGColor(gray: $0, alpha: 1) } as CFArray
+        let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceGray(), colors: colors, locations: nil)!
+        c.drawLinearGradient(gradient, start: CGPoint(x: rect.midX, y: rect.minY), end: CGPoint(x: rect.midX, y: rect.maxY), options: [])
     }
 
     /// The notch from the app at a size where its flared corners still read.
