@@ -137,7 +137,7 @@ SideSlab has no account, server or tracking.
 
 ## Build it
 
-It's Swift and SwiftUI, with no third-party packages. GitHub Actions runs the tests, draws the icon and builds the disk image, so you don't need Xcode to contribute: push a branch and download the app from its run.
+It's Swift and SwiftUI, with no third-party packages. GitHub Actions runs the tests, draws the icon and builds the disk image, so you don't need Xcode to contribute: push a branch and download the app from its run. Releases are signed with one key, so macOS remembers what you allowed after an update. Builds from forks aren't, so it asks again each time.
 
 | Folder | What's there |
 |---|---|
