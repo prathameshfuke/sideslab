@@ -5,6 +5,7 @@ import SwiftUI
 @MainActor
 final class AppModel {
     let claude = ClaudeStore()
+    let approvals = Approvals()
     let github = GitHubStore()
     let local = LocalStore()
     let calendar = CalendarStore()
@@ -18,6 +19,8 @@ final class AppModel {
     private var closing: NSObjectProtocol?
     private var tick: Timer?
     private var beat = 0
+    /// Something needed you during a call or full screen, so slide out afterwards.
+    private var held = false
 
     func start() {
         let drawer = Drawer { NotchView(drawer: $0, model: self) }
@@ -25,7 +28,13 @@ final class AppModel {
         drawer.onChange = { [weak self] isOpen, tab in
             if isOpen { self?.refresh(tab) } else { self?.tidy() }
         }
-        claude.onNeed = { [weak self] in if Prefs.shared.popAgents { self?.drawer?.peek(.claude) } }
+        claude.onNeed = { [weak self] in self?.slideOut() }
+        claude.asking = { [weak self] in Set(self?.approvals.waiting.map(\.session) ?? []) }
+        approvals.onAsk = { [weak self] ask in
+            if Prefs.shared.alertAgents { Notifier.post("Allow \(ask.tool)?", "An agent in \(ask.folder) is asking. Open SideSlab to see exactly what it wants to do.") }
+            self?.slideOut()
+        }
+        if Approvals.isOn { approvals.start() }
         clipboard.apply()
 
         let tick = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
@@ -41,6 +50,12 @@ final class AppModel {
             UserDefaults.standard.set(true, forKey: "welcomed")
             openSettings()
         }
+    }
+
+    private func slideOut() {
+        guard Prefs.shared.popAgents else { return }
+        held = Quiet.isOn
+        if !held { drawer?.peek(.claude) }
     }
 
     private func refresh(_ tab: Tab) {
@@ -64,11 +79,15 @@ final class AppModel {
     private func poll() {
         beat += 1
         let prefs = Prefs.shared
+        if held, !Quiet.isOn {
+            held = false
+            if !approvals.waiting.isEmpty || claude.agents.contains(where: { $0.need == .you }) { slideOut() }
+        }
         let visible = drawer?.isOpen == true ? drawer?.tab : nil
         if visible == .claude {
             Task { await claude.refreshAgents() }
             Task { await claude.refreshUsage() }
-        } else if prefs.alertAgents || prefs.popAgents, !prefs.isHidden(.claude) {
+        } else if prefs.alertAgents || prefs.alertFinished || prefs.popAgents, !prefs.isHidden(.claude) {
             Task { await claude.watchAgents() }
         }
         if visible == .github || (prefs.alertBuilds && !prefs.isHidden(.github)) {

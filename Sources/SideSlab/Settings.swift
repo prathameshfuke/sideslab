@@ -8,7 +8,7 @@ struct SettingsView: View {
         TabView {
             GeneralSettings(model: model).tabItem { Label("General", systemImage: "gearshape") }
             TabSettings(model: model).tabItem { Label("Tabs", systemImage: "square.grid.2x2") }
-            ClaudeSettings(store: model.claude).tabItem { Label("Claude", systemImage: "gauge.with.dots.needle.50percent") }
+            ClaudeSettings(store: model.claude, approvals: model.approvals).tabItem { Label("Claude", systemImage: "gauge.with.dots.needle.50percent") }
             GitHubSettings(model: model, store: model.github).tabItem { Label("GitHub", systemImage: "arrow.triangle.branch") }
             AlertSettings().tabItem { Label("Alerts", systemImage: "bell") }
         }
@@ -148,9 +148,24 @@ private struct TabSettings: View {
 
 private struct ClaudeSettings: View {
     @ObservedObject var store: ClaudeStore
+    let approvals: Approvals
+    @State private var approves = Approvals.isOn
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Allow or deny from SideSlab", isOn: $approves)
+                    .onChange(of: approves) { _, on in
+                        guard on != Approvals.isOn else { return }
+                        do { try approvals.set(on) } catch {
+                            approves = !on
+                            Notifier.explain("Couldn't change this", error.localizedDescription)
+                        }
+                    }
+            } header: { Text("Approvals") } footer: {
+                Text("Shows the exact command before you decide. Claude still asks in its own window too, and whichever you answer first counts. This adds a hook to ~/.claude/settings.json and keeps a backup of the file beside it.")
+                    .foregroundStyle(.secondary)
+            }
             Section {
                 ForEach(store.accounts) { account in
                     LabeledContent {
@@ -268,6 +283,7 @@ private struct AlertSettings: View {
             Section("Notify me when") {
                 Toggle("A build fails", isOn: $prefs.alertBuilds)
                 Toggle("An agent needs me", isOn: $prefs.alertAgents)
+                Toggle("An agent finishes after a minute or more", isOn: $prefs.alertFinished)
                 Toggle("A focus session or break ends", isOn: $prefs.alertTimer)
             }
             Section("Slide out when") {
@@ -275,6 +291,18 @@ private struct AlertSettings: View {
                     Text("An agent needs me")
                     Text("Closes after a few seconds and never takes the keyboard.")
                 }
+            }
+            Section {
+                Toggle(isOn: $prefs.quietFullScreen) {
+                    Text("An app is in full screen")
+                    Text("Apps running your agents don't count.")
+                }
+                Toggle(isOn: $prefs.quietOnCalls) {
+                    Text("The microphone is in use")
+                    Text("Covers calls and meetings.")
+                }
+            } header: { Text("Stay quiet while") } footer: {
+                Text("Alerts go to Notification Center without a sound, and SideSlab slides out afterwards if something still needs you.").foregroundStyle(.secondary)
             }
             Section {
                 Text("Builds are checked every 2 minutes. Agents are checked every few seconds.").foregroundStyle(.secondary)

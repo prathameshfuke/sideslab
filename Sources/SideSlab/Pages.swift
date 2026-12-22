@@ -2,10 +2,25 @@ import SwiftUI
 
 struct ClaudePage: View {
     @ObservedObject var store: ClaudeStore
+    @ObservedObject var approvals: Approvals
     let close: () -> Void
     @State private var showsOlder = false
 
     var body: some View {
+        if let ask = approvals.waiting.first {
+            let agent = store.agents.first { $0.sessionId == ask.session }
+            ApprovalCard(ask: ask, title: agent?.title ?? ask.folder, count: approvals.waiting.count) {
+                approvals.answer(ask, allow: $0)
+            } later: {
+                approvals.drop(ask)
+                close()
+                if let agent { ClaudeStore.open(agent) }
+            }
+            .id(ask.id)
+        } else { overview }
+    }
+
+    private var overview: some View {
         VStack(alignment: .leading, spacing: 10) {
             if store.accounts.count == 1 { UsageCard(account: store.accounts[0]) } else {
                 VStack(spacing: 8) { ForEach(store.accounts) { UsageRow(account: $0) } }
@@ -44,6 +59,49 @@ struct ClaudePage: View {
     }
 }
 
+/// One request at a time, with everything it would do.
+private struct ApprovalCard: View {
+    let ask: Approval
+    let title: String
+    let count: Int
+    let answer: (Bool) -> Void
+    let later: () -> Void
+    /// Off for a moment, so a click meant for something else can't approve a card that just slid in.
+    @State private var isReady = false
+
+    var body: some View {
+        let isLong = ask.text.count > 280 || ask.text.filter { $0 == "\n" }.count > 6
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Allow \(ask.tool)?").font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                if count > 1 { Text("1 of \(count)").font(.system(size: 12)).foregroundStyle(Color.soft).fixedSize() }
+            }
+            Text(title == ask.folder ? title : "\(title) in \(ask.folder)").font(.system(size: 12)).foregroundStyle(Color.soft).lineLimit(1)
+            ScrollView(.vertical) {
+                Text(ask.text).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .topLeading).padding(10)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .background(Color.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            if isLong { Text("Long request. Scroll to read all of it.").font(.system(size: 11)).foregroundStyle(Color.soft) }
+            HStack(spacing: 8) {
+                Button("Answer in Claude", action: later).buttonStyle(Pill(quiet: true))
+                Spacer()
+                Group {
+                    Button("Deny") { answer(false) }.buttonStyle(Pill(quiet: true))
+                    Button("Allow") { answer(true) }.buttonStyle(Pill())
+                }
+                .disabled(!isReady).opacity(isReady ? 1 : 0.4)
+            }
+        }
+        .task {
+            try? await Task.sleep(for: .seconds(0.8))
+            withAnimation(.easeOut(duration: 0.15)) { isReady = true }
+        }
+    }
+}
+
 /// One account, shown large.
 private struct UsageCard: View {
     let account: Account
@@ -65,6 +123,7 @@ private struct UsageCard: View {
                 if let week = account.usage?.week { Text("Week \(Int(week.percent))%").help("Resets \(week.resets)") }
             }
             .font(.system(size: 11))
+            if let pace = account.pace { Text(pace).font(.system(size: 11, weight: .semibold)) }
         }
         .accessibilityElement(children: .combine)
     }
@@ -87,6 +146,9 @@ private struct UsageRow: View {
             }
             .font(.system(size: 12)).monospacedDigit()
             Meter(value: (account.usage?.session?.percent ?? 0) / 100)
+            if let pace = account.pace {
+                Text(pace).font(.system(size: 11, weight: .semibold)).frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .help(account.usage == nil ? "" : "5-hour limit. \(account.sessionNote)")
         .accessibilityElement(children: .combine)
@@ -94,6 +156,16 @@ private struct UsageRow: View {
 }
 
 private extension Account {
+    /// Only speaks up when you'd run out before the reset.
+    var pace: String? {
+        guard let usage else { return nil }
+        if usage.session.map({ $0.percent >= 100 }) == true { return "5-hour limit reached" }
+        if usage.week.map({ $0.percent >= 100 }) == true { return "Weekly limit reached" }
+        if let date = usage.session?.runsOut { return "At this pace, you'll run out around \(date.formatted(date: .omitted, time: .shortened))" }
+        if let date = usage.week?.runsOut { return "At this pace, your week runs out \(date.formatted(.dateTime.weekday(.wide).hour()))" }
+        return nil
+    }
+
     var sessionNote: String {
         if !checked { return "Checking…" }
         if email == nil { return "Not signed in" }

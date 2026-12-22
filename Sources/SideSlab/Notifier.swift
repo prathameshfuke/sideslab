@@ -6,7 +6,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     static let shared = Notifier()
 
     /// macOS asks for permission the first time there's something to say.
-    static func post(_ title: String, _ body: String, link: String? = nil) {
+    static func post(_ title: String, _ body: String, link: String? = nil, quiet: Bool? = nil) {
+        let quiet = quiet ?? Quiet.isOn
         let center = UNUserNotificationCenter.current()
         center.delegate = shared
         center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
@@ -14,7 +15,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
             let content = UNMutableNotificationContent()
             content.title = title
             content.body = body
-            content.sound = .default
+            // Quiet ones wait in Notification Center without a banner.
+            if quiet { content.interruptionLevel = .passive } else { content.sound = .default }
             if let link { content.userInfo = ["link": link] }
             center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
@@ -29,7 +31,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        notification.request.content.sound == nil ? [.list] : [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

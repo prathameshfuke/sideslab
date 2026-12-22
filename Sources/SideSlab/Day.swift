@@ -99,7 +99,8 @@ final class FocusTimer: ObservableObject {
         let wasFocus = phase == .focus
         phase = wasFocus ? .rest : .focus
         if Prefs.shared.alertTimer {
-            Notifier.post(wasFocus ? "Time for a break" : "Break's over", wasFocus ? "Nice work. Step away for a bit." : "Start the next focus session when you're ready.")
+            Notifier.post(wasFocus ? "Time for a break" : "Break's over", wasFocus ? "Nice work. Step away for a bit." : "Start the next focus session when you're ready.",
+                          quiet: Quiet.isMicInUse) // you asked for this one, so full screen doesn't silence it
         }
         if wasFocus { start(length) }
     }

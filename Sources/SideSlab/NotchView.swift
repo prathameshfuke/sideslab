@@ -140,7 +140,7 @@ private struct PageStack: View, Equatable {
 
     @ViewBuilder private var page: some View {
         switch tab {
-        case .claude: ClaudePage(store: model.claude, close: { model.drawer?.close() })
+        case .claude: ClaudePage(store: model.claude, approvals: model.approvals, close: { model.drawer?.close() })
         case .github: GitHubPage(store: model.github, local: model.local, openSettings: model.openSettings)
         case .day: DayPage(calendar: model.calendar, timer: model.timer, awake: model.awake)
         case .music: MusicPage(store: model.music)

@@ -95,17 +95,47 @@ struct Job: Equatable {
 
 /// Plan limits, as Claude Code's own /usage command reports them.
 struct Usage: Equatable {
-    struct Window: Equatable { var percent: Double; var resets: String }
+    struct Window: Equatable {
+        var percent: Double
+        var resets: String
+        /// When you'd hit the limit at your average speed so far. Nil when it lasts until the reset, or it's too early to say.
+        var runsOut: Date?
+    }
     var session: Window?
     var week: Window?
 
-    init(_ text: String) {
+    init(_ text: String, now: Date = .now) {
         for line in text.split(separator: "\n") {
             guard let match = line.firstMatch(of: #/^Current (session|week \(all models\)): ([\d.]+)% used(?:.*resets (.+?))?(?: \(.*\))?$/#),
                   let percent = Double(match.2) else { continue }
-            let window = Window(percent: percent, resets: match.3.map(String.init) ?? "")
+            var window = Window(percent: percent, resets: match.3.map(String.init) ?? "")
+            let length: TimeInterval = match.1 == "session" ? 5 * 3600 : 7 * 86400
+            window.runsOut = Self.date(window.resets, near: now).flatMap { Self.runsOut(percent: percent, resets: $0, length: length, now: now) }
             if match.1 == "session" { session = window } else { week = window }
         }
+    }
+
+    /// Reads "Dec 22 at 8:20pm", which leaves out the year.
+    static func date(_ text: String, near now: Date) -> Date? {
+        let year = Calendar.current.component(.year, from: now)
+        let reader = DateFormatter()
+        reader.locale = Locale(identifier: "en_US_POSIX")
+        for format in ["yyyy MMM d 'at' h:mma", "yyyy MMM d 'at' ha"] {
+            reader.dateFormat = format
+            // On New Year's Eve the reset can fall in the next year.
+            if let date = [year, year + 1].lazy.compactMap({ reader.date(from: "\($0) \(text)") }).first(where: { $0 > now.addingTimeInterval(-86400) }) { return date }
+        }
+        return nil
+    }
+
+    // ponytail: average since the window began, so a sudden burst shows up late. Keep recent readings if that matters.
+    static func runsOut(percent: Double, resets: Date, length: TimeInterval, now: Date) -> Date? {
+        if percent >= 100 { return now }
+        let elapsed = length - resets.timeIntervalSince(now)
+        // The first tenth says too little about the rest.
+        guard percent > 0, elapsed >= length / 10, elapsed < length else { return nil }
+        let date = now.addingTimeInterval(elapsed * (100 - percent) / percent)
+        return date < resets ? date : nil
     }
 }
 
@@ -194,6 +224,9 @@ final class ClaudeStore: ObservableObject {
 
     private let counter = TokenCounter()
     private var alerted: Set<String>?
+    private var busySince: [String: Date] = [:]
+    /// Sessions whose request is already on show in the notch, so they don't alert twice.
+    var asking: () -> Set<String> = { [] }
     private var loadingAgents = false
     private var loadingUsage = false
     private var usageDate = Date.distantPast
@@ -211,8 +244,8 @@ final class ClaudeStore: ObservableObject {
     }
 
     /// Claude Code's own notes on each session: when its status last changed, and a summary to spot changes by.
-    private nonisolated static func sessions() -> (active: [Int32: Date], hint: String) {
-        struct Session: Decodable { var pid: Int32; var status: String?; var waitingFor: String?; var statusUpdatedAt: Double? }
+    nonisolated static func sessions() -> (active: [Int32: Date], waiting: Set<String>, hint: String) {
+        struct Session: Decodable { var pid: Int32; var sessionId: String?; var status: String?; var waitingFor: String?; var statusUpdatedAt: Double? }
         let folder = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/sessions")
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         let all = files.filter { $0.pathExtension == "json" }.compactMap {
@@ -220,7 +253,7 @@ final class ClaudeStore: ObservableObject {
         }
         var active: [Int32: Date] = [:]
         for session in all { active[session.pid] = session.statusUpdatedAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
-        return (active, all.map { "\($0.pid) \($0.status ?? "") \($0.waitingFor ?? "")" }.sorted().joined(separator: "\n"))
+        return (active, Set(all.filter { $0.status == "waiting" }.compactMap(\.sessionId)), all.map { "\($0.pid) \($0.status ?? "") \($0.waitingFor ?? "")" }.sorted().joined(separator: "\n"))
     }
 
     func refreshAgents() async {
@@ -238,7 +271,10 @@ final class ClaudeStore: ObservableObject {
             let all = try Agent.parse(reply, active: active, jobs: jobs)
             agents = all.filter { $0.isCurrent() }
             older = all.filter { !$0.isCurrent() }
+            Quiet.agents = agents
             problem = nil
+            let done = Self.finished(all, busySince: &busySince)
+            if Prefs.shared.alertFinished { for agent in done { Notifier.post("\(agent.title) finished", "It worked for \(agent.worked).") } }
         } catch {
             problem = "Couldn't read agents. Update Claude Code, then reopen this tab."
             return
@@ -246,11 +282,30 @@ final class ClaudeStore: ObservableObject {
         let waiting = agents.filter { $0.need == .you }
         // Stay quiet about agents that were already waiting when the app started.
         if let alerted {
-            let new = waiting.filter { !alerted.contains($0.id) }
+            let shown = asking()
+            let new = waiting.filter { !alerted.contains($0.id) && !shown.contains($0.id) }
             if Prefs.shared.alertAgents { for agent in new { Notifier.post(agent.title, agent.detail) } }
             if !new.isEmpty { onNeed?() }
         }
         alerted = Set(waiting.map(\.id))
+    }
+
+    /// Agents that just stopped after at least a minute of work. Shorter turns are ones you were probably watching.
+    nonisolated static func finished(_ agents: [Agent], busySince: inout [String: Date], now: Date = .now) -> [(title: String, worked: String)] {
+        var done: [(title: String, worked: String)] = [], next: [String: Date] = [:]
+        for agent in agents {
+            let start = busySince[agent.id]
+            switch agent.need {
+            case .working: next[agent.id] = start ?? now
+            case .you: next[agent.id] = start // paused, not finished
+            case .idle:
+                guard let start, now.timeIntervalSince(start) >= 60 else { continue }
+                let time = Duration.seconds(now.timeIntervalSince(start))
+                done.append((agent.title, time.formatted(.units(allowed: [.hours, .minutes], width: .wide))))
+            }
+        }
+        busySince = next
+        return done
     }
 
     // MARK: Usage

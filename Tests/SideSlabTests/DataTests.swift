@@ -134,6 +134,115 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(GitHubStore.logText("plain"), "plain")
     }
 
+    // MARK: Approvals
+
+    private func approval(_ tool: String, _ input: [String: Any]) -> Approval? {
+        Approval(try! JSONSerialization.data(withJSONObject: ["session_id": "s", "cwd": "/x/shop", "tool_name": tool, "tool_input": input]))
+    }
+
+    func testApprovalShowsEverythingTheToolWouldDo() {
+        let bash = approval("Bash", ["command": "rm -rf build\nls", "description": "List files", "dangerouslyDisableSandbox": true])
+        XCTAssertEqual(bash?.text, "rm -rf build\nls\ndangerouslyDisableSandbox: true")
+        XCTAssertEqual(bash?.folder, "shop")
+        XCTAssertEqual(approval("Write", ["file_path": "/a", "content": "hi"])?.text, "content: hi\nfile_path: /a")
+        XCTAssertEqual(approval("mcp__x__y", ["description": "kept", "list": ["a/b"]])?.text, "description: kept\nlist: [\"a/b\"]")
+    }
+
+    func testApprovalSpellsOutHiddenCharacters() {
+        XCTAssertEqual(approval("Bash", ["command": "ls\r\u{202E}x\u{200B}\ty"])?.text, "ls\\u{d}\\u{202e}x\\u{200b}\ty")
+    }
+
+    func testQuestionsAndJunkAreLeftToClaude() {
+        XCTAssertNil(approval("AskUserQuestion", [:]))
+        XCTAssertNil(approval("ExitPlanMode", [:]))
+        XCTAssertNil(Approval(Data("junk".utf8)))
+    }
+
+    func testRepliesAreWhatClaudeCodeExpects() throws {
+        for (allow, word) in [(true, "allow"), (false, "deny")] {
+            let all = try JSONSerialization.jsonObject(with: Data(Approval.reply(allow: allow).utf8)) as? [String: Any]
+            let output = all?["hookSpecificOutput"] as? [String: Any]
+            XCTAssertEqual(output?["hookEventName"] as? String, "PermissionRequest")
+            XCTAssertEqual((output?["decision"] as? [String: Any])?["behavior"] as? String, word)
+        }
+    }
+
+    @MainActor func testSettingsEditKeepsEverythingElseAndUndoesItself() throws {
+        let mine = """
+        {
+          "z": "a/b",
+          "a": 1.5,
+          "hooks": {
+            "PermissionRequest": [
+              {
+                "matcher": "Bash",
+                "hooks": [
+                  {
+                    "type": "command",
+                    "command": "mine"
+                  }
+                ]
+              }
+            ],
+            "Stop": []
+          }
+        }
+
+        """
+        let on = try Approvals.edit(mine, on: true)
+        XCTAssertTrue(on.contains("SideSlab/approve.sock"))
+        XCTAssertEqual(try Approvals.edit(on, on: true), on)
+        XCTAssertEqual(try Approvals.edit(on, on: false), mine)
+        XCTAssertEqual(try Approvals.edit(try Approvals.edit("", on: true), on: false), "{}\n")
+        XCTAssertThrowsError(try Approvals.edit("{ // comment", on: true))
+        XCTAssertThrowsError(try Approvals.edit("[]", on: true))
+    }
+
+    // MARK: Pace, finished agents and quiet mode
+
+    func testPaceWarnsOnlyWhenTheLimitComesBeforeTheReset() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000), hour = 3600.0
+        func out(_ percent: Double, left: Double) -> Date? {
+            Usage.runsOut(percent: percent, resets: now.addingTimeInterval(left * hour), length: 5 * hour, now: now)
+        }
+        XCTAssertEqual(out(50, left: 4), now.addingTimeInterval(hour))
+        XCTAssertNil(out(10, left: 3))
+        XCTAssertNil(out(5, left: 4.8), "too early to say")
+        XCTAssertEqual(out(100, left: 1), now)
+    }
+
+    func testResetDatesCrossNewYear() throws {
+        let calendar = Calendar.current
+        let eve = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 22)))
+        XCTAssertEqual(Usage.date("Jan 1 at 1:30am", near: eve), calendar.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 1, minute: 30)))
+        XCTAssertEqual(Usage.date("Dec 31 at 11pm", near: eve), calendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 23)))
+        XCTAssertNil(Usage.date("", near: eve))
+    }
+
+    func testFinishedNeedsAMinuteOfWorkAndSurvivesAQuestion() throws {
+        var since: [String: Date] = [:]
+        let start = Date.now
+        func step(_ status: String, _ after: Double) throws -> Int {
+            let agents = try Agent.parse(#"[{"sessionId":"s","name":"A","status":"\#(status)","pid":9}]"#)
+            return ClaudeStore.finished(agents, busySince: &since, now: start.addingTimeInterval(after)).count
+        }
+        XCTAssertEqual(try step("idle", 0), 0)
+        XCTAssertEqual(try step("busy", 1), 0)
+        XCTAssertEqual(try step("idle", 30), 0, "too short")
+        XCTAssertEqual(try step("busy", 40), 0)
+        XCTAssertEqual(try step("waiting", 90), 0)
+        XCTAssertEqual(try step("busy", 95), 0)
+        XCTAssertEqual(try step("idle", 110), 1)
+        XCTAssertEqual(try step("idle", 200), 0, "only once")
+    }
+
+    func testFullScreenAllowsForTheCameraStrip() {
+        let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        XCTAssertTrue(Quiet.covers(CGRect(x: 0, y: 33, width: 1470, height: 923), screen, below: 32))
+        XCTAssertFalse(Quiet.covers(CGRect(x: 0, y: 33, width: 1470, height: 850), screen, below: 32))
+        XCTAssertFalse(Quiet.covers(CGRect(x: 0, y: 0, width: 735, height: 956), screen, below: 32))
+    }
+
     // MARK: Local
 
     func testGitStatus() {

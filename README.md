@@ -30,7 +30,9 @@
 **Claude**
 - 5-hour and weekly limits, for more than one account
 - Which Claude Code agents are working, idle or waiting for you, and what they're asking
-- Slides out by itself for a few seconds when an agent needs you
+- Allow or deny what an agent wants to do, with the exact command in front of you
+- Slides out by itself for a few seconds when an agent needs you, and tells you when one finishes
+- Warns you when you're on pace to run out before a limit resets
 - Tokens used today
 
 **GitHub**
@@ -74,7 +76,7 @@ curl -fsSL https://raw.githubusercontent.com/prathameshfuke/sideslab/main/instal
 | Switch tabs | Click a tab. If you opened it with the shortcut, <kbd>1</kbd> to <kbd>5</kbd> and the arrow keys work too |
 | Change settings | Click the gear |
 
-In Settings you can record your own shortcut, move the notch to any side of the screen, adjust the swipe and animation, hide tabs, and choose your alerts.
+In Settings you can record your own shortcut, move the notch to any side of the screen, adjust the swipe and animation, hide tabs, and choose your alerts. SideSlab stays quiet while your microphone is in use or another app is in full screen.
 
 ## Set it up
 
@@ -83,6 +85,7 @@ Every connection is optional. Connect only what you use.
 | For | You need |
 |---|---|
 | Claude | [Claude Code](https://code.claude.com/docs), signed in. To see a second account, add it in **Settings > Claude** |
+| Approvals | Turn on **Settings > Claude > Allow or deny from SideSlab**. Claude's own prompt keeps working, and whichever you answer first counts |
 | GitHub | The [gh tool](https://cli.github.com), signed in with `gh auth login`. If you have several accounts, pick one in **Settings > GitHub** |
 | Meetings | An account in Apple's Calendar app, such as Google, Outlook or iCloud. Then click **Connect** in the Day tab |
 | Music | [Spotify's Mac app](https://www.spotify.com/download/mac/) or Apple Music |
@@ -125,6 +128,7 @@ It has to be the Mac app, because Spotify's web player can't be controlled. If m
 SideSlab has no account, server or tracking.
 
 - **It contacts** GitHub for your builds, pull requests, notifications and updates, and Spotify for cover art. Claude usage comes from asking Claude Code on your Mac.
+- **Approvals** are off until you turn them on, which adds a hook to `~/.claude/settings.json`. Requests stay on your Mac, and nothing is ever approved without your click.
 - **It only reads** from GitHub. Your GitHub login is held in memory and never saved.
 - **Extra Claude accounts** are signed in and stored by Claude Code itself.
 - **Clipboard history** is off until you turn it on. It stays in memory, clears when you quit, and skips what password managers mark as private.

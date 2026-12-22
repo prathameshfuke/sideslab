@@ -43,6 +43,9 @@ final class Prefs: ObservableObject {
     @AppStorage("alertBuilds") var alertBuilds = true
     @AppStorage("alertAgents") var alertAgents = true
     @AppStorage("popAgents") var popAgents = true
+    @AppStorage("alertFinished") var alertFinished = true
+    @AppStorage("quietFullScreen") var quietFullScreen = true
+    @AppStorage("quietOnCalls") var quietOnCalls = true
     @AppStorage("alertTimer") var alertTimer = true
 
     @AppStorage("focusMinutes") var focusMinutes = 25
