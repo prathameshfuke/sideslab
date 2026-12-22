@@ -1,62 +1,154 @@
-<img src="docs/hero.svg" alt="SideSlab sliding out of the edge of the screen, showing Claude usage and agents">
+<p align="center">
+  <img src="docs/hero.svg" alt="SideSlab sliding out of the edge of the screen, showing Claude usage and agents">
+</p>
 
-# <img src="docs/logo.png" width="36" align="top" alt=""> SideSlab
+<h1 align="center"><img src="docs/logo.png" width="72" alt=""><br>SideSlab</h1>
 
-A small black notch that slides out of the edge of your Mac's screen when you swipe, and stays hidden the rest of the time.
+<p align="center">
+  A small black notch for your Mac that shows which Claude agents need you, which builds broke and what's next in your day.<br>
+  Swipe it out from the edge of the screen. The rest of the time, it's hidden.
+</p>
 
-**[Download SideSlab for Mac](https://github.com/prathameshfuke/sideslab/releases/latest/download/SideSlab.dmg)** (macOS 14 or later)
+<p align="center">
+  <a href="https://github.com/prathameshfuke/sideslab/releases/latest/download/SideSlab.dmg"><b>Download for Mac</b></a>
+  &nbsp;·&nbsp; <a href="#install">Install</a>
+  &nbsp;·&nbsp; <a href="#set-it-up">Set it up</a>
+  &nbsp;·&nbsp; <a href="#if-something-isnt-working">Help</a>
+</p>
 
-## Install
+<p align="center">
+  <a href="https://github.com/prathameshfuke/sideslab/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/prathameshfuke/sideslab/build.yml?branch=main&style=flat-square&label=build&labelColor=000&color=555" alt="Build status"></a>
+  <a href="https://github.com/prathameshfuke/sideslab/releases/latest"><img src="https://img.shields.io/github/v/release/prathameshfuke/sideslab?style=flat-square&labelColor=000&color=555" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-555?style=flat-square&labelColor=000" alt="macOS 14 or later">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-555?style=flat-square&labelColor=000" alt="MIT license"></a>
+</p>
 
-1. Open the downloaded file and drag SideSlab to Applications.
-2. Open SideSlab from Applications. The first time, macOS says it can't verify the app. Click **Done**.
-3. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
-
-You only do steps 2 and 3 once per download. macOS asks because SideSlab isn't registered with Apple's paid developer program.
-
-## Use
-
-- **Open:** move the pointer to the left edge of the screen and swipe right with two fingers, or press Control-Option-S.
-- **Close:** swipe back, press Esc or click anywhere else.
-- **Switch tabs:** click them, press 1 to 5, or use the arrow keys after opening with the shortcut.
-- **Settings:** click the gear to change the shortcut, screen side, animation, tabs and alerts.
-
-| Tab | What it shows |
-|---|---|
-| Claude | Usage limits for each of your accounts, tokens used today, and which Claude Code agents are working, idle or waiting for you |
-| GitHub | Builds with failed logs, pull requests grouped by status, notifications, work you haven't pushed, and local dev servers |
-| Day | Your next meeting from Apple's Calendar, a focus timer, a quick note and keep awake |
-| Music | Cover, seek, skip, shuffle and repeat for Spotify's Mac app, and the same without covers for Apple Music |
-| Clipboard | Text you copied recently |
+## What's inside
 
 <img src="docs/tabs.svg" alt="The GitHub, Day and Music tabs">
 
-When an agent needs you, SideSlab slides out for a few seconds. You can turn that off in **Settings > Alerts**, and hide any tab you don't need. On the right side of the screen, the swipe can clash with Notification Center.
+**Claude**
+- 5-hour and weekly limits, for more than one account
+- Which Claude Code agents are working, idle or waiting for you, and what they're asking
+- Slides out by itself for a few seconds when an agent needs you
+- Tokens used today
 
-## Connect things
+**GitHub**
+- Recent builds for your repos and the ones you contribute to, with the log when one fails
+- Open pull requests grouped by status: needs your review, checks failing, changes requested, approved, waiting, drafts
+- Your notifications
+- Local repos with uncommitted or unpushed work, and dev servers that are running
 
-- **Claude limits** need [Claude Code](https://code.claude.com/docs), signed in. If you use another account in the Claude app, add it in **Settings > Claude** to see both.
-- **GitHub** needs the [gh tool](https://cli.github.com), signed in with `gh auth login`.
-- **Meetings** come from any account you've added to Apple's Calendar.
+**Day**
+- Your next meeting, with a Join button for video calls
+- A focus timer, a quick note, and a switch that keeps your Mac awake
 
-## Privacy
+**Music**
+- Play, skip, seek, shuffle and repeat for Spotify's Mac app and Apple Music, with cover art from Spotify
 
-There's no SideSlab account, server or tracking. The app contacts GitHub for your builds and pull requests, and for updates when you check. Usage comes from asking Claude Code on your Mac. Extra Claude accounts are signed in and stored by Claude Code itself. Your GitHub login is only held in memory, and so is your clipboard history, which is off until you turn it on.
+**Clipboard**
+- Text you copied recently. Click to copy it again
 
-## For developers
+It's a native app of a few megabytes that uses about 25 MB of memory.
 
-Swift and SwiftUI, with no third-party packages in the app. GitHub Actions runs the tests, draws the icon and builds the disk image. Push a `v*` tag to publish a release.
+## Install
 
-To install or update from Terminal:
+1. [Download SideSlab](https://github.com/prathameshfuke/sideslab/releases/latest/download/SideSlab.dmg), open the file and drag SideSlab to Applications.
+2. Open it. macOS says it can't verify the app, so click **Done**.
+3. Go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+
+macOS asks because SideSlab isn't registered with Apple's paid developer program.
+
+**Prefer Terminal?** This installs or updates SideSlab, and checks the download before opening it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/prathameshfuke/sideslab/main/install.sh | bash
 ```
 
-To uninstall, remove any extra Claude accounts in Settings first, then:
+## Use it
+
+| To do this | Do this |
+|---|---|
+| Open | Move the pointer to the left edge of the screen and swipe right with two fingers, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>S</kbd> |
+| Close | Swipe back, press <kbd>Esc</kbd> or click anywhere else |
+| Switch tabs | Click a tab. If you opened it with the shortcut, <kbd>1</kbd> to <kbd>5</kbd> and the arrow keys work too |
+| Change settings | Click the gear |
+
+In Settings you can record your own shortcut, move the notch to any side of the screen, adjust the swipe and animation, hide tabs, and choose your alerts.
+
+## Set it up
+
+Every connection is optional. Connect only what you use.
+
+| For | You need |
+|---|---|
+| Claude | [Claude Code](https://code.claude.com/docs), signed in. To see a second account, add it in **Settings > Claude** |
+| GitHub | The [gh tool](https://cli.github.com), signed in with `gh auth login`. If you have several accounts, pick one in **Settings > GitHub** |
+| Meetings | An account in Apple's Calendar app, such as Google, Outlook or iCloud. Then click **Connect** in the Day tab |
+| Music | [Spotify's Mac app](https://www.spotify.com/download/mac/) or Apple Music |
+| Clipboard | Click **Turn on** in the Clipboard tab |
+
+## If something isn't working
+
+<details>
+<summary><b>The swipe does nothing</b></summary>
+
+Start with the pointer touching the edge, near the middle of the screen. If you use more than one display, the edge between two displays doesn't work. The shortcut always opens it, and you can raise the swipe sensitivity in Settings.
+</details>
+
+<details>
+<summary><b>The swipe opens Notification Center</b></summary>
+
+macOS uses the same swipe on the right side. Choose another side in Settings, or use the shortcut.
+</details>
+
+<details>
+<summary><b>GitHub isn't connected</b></summary>
+
+Run `gh auth status` in Terminal. If you're signed out, run `gh auth login`, then click **Try again** in the GitHub tab.
+</details>
+
+<details>
+<summary><b>An agent is missing, or an old one is listed</b></summary>
+
+Sessions idle for 3 hours, and questions older than a day, move under **Show older**. SideSlab can't tell when you've finished an agent's work yourself, so its question can stay for up to a day.
+</details>
+
+<details>
+<summary><b>Spotify doesn't show up</b></summary>
+
+It has to be the Mac app, because Spotify's web player can't be controlled. If macOS asked for permission and you declined, allow it under **System Settings > Privacy & Security > Automation**.
+</details>
+
+## Privacy
+
+SideSlab has no account, server or tracking.
+
+- **It contacts** GitHub for your builds, pull requests, notifications and updates, and Spotify for cover art. Claude usage comes from asking Claude Code on your Mac.
+- **It only reads** from GitHub. Your GitHub login is held in memory and never saved.
+- **Extra Claude accounts** are signed in and stored by Claude Code itself.
+- **Clipboard history** is off until you turn it on. It stays in memory, clears when you quit, and skips what password managers mark as private.
+
+## Build it
+
+It's Swift and SwiftUI, with no third-party packages. GitHub Actions runs the tests, draws the icon and builds the disk image, so you don't need Xcode to contribute: push a branch and download the app from its run.
+
+| Folder | What's there |
+|---|---|
+| `Sources/SideSlab` | The app |
+| `Tests` | Tests, run with `swift test` |
+| `Packaging` | Code that draws the icon, disk image and README graphics |
+
+Push a tag such as `v1.2.3` to publish a release.
+
+## Uninstall
+
+Remove any extra Claude accounts in Settings first, then run:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/prathameshfuke/sideslab/main/install.sh | bash -s uninstall
 ```
 
-MIT license.
+## License
+
+[MIT](LICENSE)
