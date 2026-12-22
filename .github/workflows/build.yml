@@ -1,0 +1,61 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: swift test
+      - name: Build universal app
+        run: |
+          swift build -c release --arch arm64 --arch x86_64
+          bin="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+          app=dist/SideSlab.app
+          mkdir -p "$app/Contents/MacOS"
+          cp "$bin/SideSlab" "$app/Contents/MacOS/"
+          cp Resources/Info.plist "$app/Contents/"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            plutil -replace CFBundleShortVersionString -string "${GITHUB_REF_NAME#v}" "$app/Contents/Info.plist"
+          fi
+          plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" "$app/Contents/Info.plist"
+          codesign --force --sign - "$app"
+          codesign --verify --strict "$app"
+          lipo -archs "$app/Contents/MacOS/SideSlab"
+          cd dist
+          ditto -c -k --keepParent SideSlab.app SideSlab.zip
+          shasum -a 256 SideSlab.zip > SideSlab.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SideSlab
+          path: dist/SideSlab.zip*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SideSlab
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" SideSlab.zip SideSlab.zip.sha256 --repo "$GITHUB_REPOSITORY" --title "SideSlab $GITHUB_REF_NAME" --generate-notes
