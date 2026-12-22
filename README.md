@@ -23,7 +23,7 @@ You only do steps 2 and 3 once per download. macOS asks because SideSlab isn't r
 
 | Tab | What it shows |
 |---|---|
-| Claude | Usage limits for each of your accounts, tokens used today, and which Claude Code agents are working or waiting for you |
+| Claude | Usage limits for each of your accounts, tokens used today, and which Claude Code agents are working, idle or waiting for you |
 | GitHub | Builds with failed logs, pull requests grouped by status, notifications, work you haven't pushed, and local dev servers |
 | Day | Your next meeting from Apple's Calendar, a focus timer, a quick note and keep awake |
 | Music | Cover, seek, skip, shuffle and repeat for Spotify's Mac app, and the same without covers for Apple Music |

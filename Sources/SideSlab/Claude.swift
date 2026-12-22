@@ -11,9 +11,12 @@ struct Agent: Decodable, Identifiable, Equatable {
     var state: String?
     var waitingFor: String?
     var pid: Int32?
+    var startedAt: Double? // milliseconds
+    /// When its status last changed. Filled in from Claude Code's session files.
+    var lastActive: Date?
 
     enum CodingKeys: String, CodingKey {
-        case sessionId, name, cwd, status, state, waitingFor, pid
+        case sessionId, name, cwd, status, state, waitingFor, pid, startedAt
         case jobId = "id"
     }
 
@@ -39,9 +42,21 @@ struct Agent: Decodable, Identifiable, Equatable {
         }
     }
 
-    static func parse(_ json: String) throws -> [Agent] {
-        try JSONDecoder().decode([Agent].self, from: Data(json.utf8))
-            .sorted { ($0.need.rawValue, $0.title) < ($1.need.rawValue, $1.title) }
+    /// Waiting for you first, then working, each with the latest on top.
+    static func parse(_ json: String, active: [Int32: Date] = [:]) throws -> [Agent] {
+        try JSONDecoder().decode([Agent].self, from: Data(json.utf8)).map { agent in
+            var agent = agent
+            agent.lastActive = agent.pid.flatMap { active[$0] } ?? agent.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+            return agent
+        }.sorted { a, b in
+            a.need != b.need ? a.need.rawValue < b.need.rawValue : (a.lastActive ?? .distantPast) > (b.lastActive ?? .distantPast)
+        }
+    }
+
+    /// False for jobs whose process is gone and sessions nobody has touched for hours. Claude Code keeps listing both.
+    func isCurrent(at now: Date = .now) -> Bool {
+        guard pid != nil else { return false }
+        return need == .working || now.timeIntervalSince(lastActive ?? .distantPast) < 3 * 3600
     }
 }
 
@@ -136,6 +151,7 @@ struct Account: Identifiable, Equatable {
 @MainActor
 final class ClaudeStore: ObservableObject {
     @Published private(set) var agents: [Agent] = []
+    @Published private(set) var older: [Agent] = []
     @Published private(set) var accounts = [Account()] + Prefs.shared.accountFolders.map { Account(folder: $0) }
     @Published private(set) var tokens: Int?
     @Published private(set) var problem: String?
@@ -148,28 +164,30 @@ final class ClaudeStore: ObservableObject {
     private var loadingAgents = false
     private var loadingUsage = false
     private var usageDate = Date.distantPast
-    private var agentsDate = Date.distantPast
+    @Published private(set) var agentsDate: Date?
     private var lastHint = ""
 
     // MARK: Agents
 
     /// Asks Claude Code only when a session's status changed, or after 30 seconds, to stay light in the background.
     func watchAgents() async {
-        let hint = await Task.detached(priority: .utility) { Self.hint() }.value
-        guard hint != lastHint || Date.now.timeIntervalSince(agentsDate) >= 30 else { return }
+        let hint = await Task.detached(priority: .utility) { Self.sessions().hint }.value
+        guard hint != lastHint || Date.now.timeIntervalSince(agentsDate ?? .distantPast) >= 30 else { return }
         lastHint = hint
         await refreshAgents()
     }
 
-    /// Statuses from Claude Code's session files. Only used to notice a change, never shown.
-    private nonisolated static func hint() -> String {
-        struct Session: Decodable { var pid: Int?; var status: String?; var waitingFor: String? }
+    /// Claude Code's own notes on each session: when its status last changed, and a summary to spot changes by.
+    private nonisolated static func sessions() -> (active: [Int32: Date], hint: String) {
+        struct Session: Decodable { var pid: Int32; var status: String?; var waitingFor: String?; var statusUpdatedAt: Double? }
         let folder = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/sessions")
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-        return files.filter { $0.pathExtension == "json" }.compactMap {
-            guard let data = try? Data(contentsOf: $0), let s = try? JSONDecoder().decode(Session.self, from: data) else { return nil }
-            return "\(s.pid ?? 0) \(s.status ?? "") \(s.waitingFor ?? "")"
-        }.sorted().joined(separator: "\n")
+        let all = files.filter { $0.pathExtension == "json" }.compactMap {
+            (try? Data(contentsOf: $0)).flatMap { try? JSONDecoder().decode(Session.self, from: $0) }
+        }
+        var active: [Int32: Date] = [:]
+        for session in all { active[session.pid] = session.statusUpdatedAt.map { Date(timeIntervalSince1970: $0 / 1000) } }
+        return (active, all.map { "\($0.pid) \($0.status ?? "") \($0.waitingFor ?? "")" }.sorted().joined(separator: "\n"))
     }
 
     func refreshAgents() async {
@@ -177,9 +195,13 @@ final class ClaudeStore: ObservableObject {
         loadingAgents = true
         defer { loadingAgents = false }
         guard let claude = Shell.find("claude") else { problem = "Claude Code isn't installed."; return }
-        agentsDate = .now
+        defer { agentsDate = .now }
         do {
-            agents = try Agent.parse(await Shell.run(claude, ["agents", "--json"]))
+            let reply = try await Shell.run(claude, ["agents", "--json"])
+            let active = await Task.detached(priority: .utility) { Self.sessions().active }.value
+            let all = try Agent.parse(reply, active: active)
+            agents = all.filter { $0.isCurrent() }
+            older = all.filter { !$0.isCurrent() }
             problem = nil
         } catch {
             problem = "Couldn't read agents. Update Claude Code, then reopen this tab."

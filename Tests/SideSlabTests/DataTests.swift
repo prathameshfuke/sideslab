@@ -16,6 +16,21 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(agents.first { $0.id == "d" }?.title, "shop")
     }
 
+    func testStaleSessionsAreNotCurrent() throws {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func at(_ hours: Double) -> Date { now.addingTimeInterval(-hours * 3600) }
+        let agents = try Agent.parse("""
+        [{"id":"dead","state":"blocked","startedAt":999999000},
+         {"pid":1,"sessionId":"old","status":"idle"}, {"pid":2,"sessionId":"long","status":"busy"},
+         {"pid":3,"sessionId":"earlier","status":"idle"}, {"pid":4,"sessionId":"fresh","status":"idle"}]
+        """, active: [1: at(16), 2: at(9), 3: at(2), 4: at(0.1)])
+        XCTAssertEqual(agents.filter { $0.isCurrent(at: now) }.map(\.id), ["long", "fresh", "earlier"])
+    }
+
+    func testRepoListsTakeTurnsWithoutRepeats() {
+        XCTAssertEqual(GitHubStore.mixed(["o/a", "o/a", "o/b"], ["me/x", "o/b", "me/y"], limit: 3), ["o/a", "me/x", "o/b"])
+    }
+
     func testUsageIsReadFromClaudeCodesReply() {
         let usage = Usage("""
         You are currently using your subscription to power your Claude Code usage

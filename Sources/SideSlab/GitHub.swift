@@ -125,7 +125,7 @@ struct News: Decodable, Identifiable {
         case "review_requested": return "Wants your review"
         case "assign": return "Assigned to you"
         case "comment": return "New reply"
-        case "ci_activity": return "Build finished"
+        case "ci_activity": return subject.title.contains("failed") ? "Build failed" : "Build finished"
         case "state_change": return "Status changed"
         case "security_alert": return "Security alert"
         case "author": return "Activity on yours"
@@ -143,7 +143,8 @@ struct PullRequest: Decodable, Identifiable {
     var draft: Bool?
     var comments: Int?
     var updated_at: String?
-    var repo: String { repository_url?.split(separator: "/").last.map(String.init) ?? "" }
+    var repo: String { fullName?.split(separator: "/").last.map(String.init) ?? "" }
+    var fullName: String? { repository_url?.components(separatedBy: "/repos/").last }
 
     enum Status: String, CaseIterable {
         case review = "Needs your review", failing = "Checks failing", changes = "Changes requested"
@@ -220,11 +221,11 @@ final class GitHubStore: ObservableObject {
     }
 
     private func loadBuilds(_ github: GitHubMCP) async throws {
-        let names = try await watched(github)
+        let names = try await watched(github), me = token?.account ?? ""
         let found = await withTaskGroup(of: (String, RepoRuns?, Bool).self) { group in
             for name in names {
                 group.addTask {
-                    do { return (name, try await Self.runs(github, name), true) } catch { return (name, nil, false) }
+                    do { return (name, try await Self.runs(github, name, me: me), true) } catch { return (name, nil, false) }
                 }
             }
             var all: [String: (runs: RepoRuns?, worked: Bool)] = [:]
@@ -267,7 +268,9 @@ final class GitHubStore: ObservableObject {
               let page = try? await github.call("search_repositories", [
                 "query": "user:\(token?.account ?? "")", "sort": "updated", "order": "desc", "perPage": 50,
               ], as: Page<Repo>.self) else { return }
-        choices = (page.items ?? []).map(\.full_name)
+        let since = Date.now.addingTimeInterval(-90 * 86400).formatted(.iso8601.year().month().day())
+        let shared = (try? await contributed(github, since: since)) ?? []
+        choices = Self.mixed((page.items ?? []).map(\.full_name), shared, limit: 100)
     }
 
     func showLog(_ repo: RepoRuns, _ run: Run) async {
@@ -343,9 +346,26 @@ final class GitHubStore: ObservableObject {
         let prefs = Prefs.shared
         if !prefs.autoRepos { return Array(prefs.repos.prefix(12)) }
         let since = Date.now.addingTimeInterval(-30 * 86400).formatted(.iso8601.year().month().day())
-        return try await github.call("search_repositories", [
+        async let own = github.call("search_repositories", [
             "query": "user:\(token?.account ?? "") pushed:>=\(since)", "sort": "updated", "order": "desc", "perPage": 8,
-        ], as: Page<Repo>.self).items?.map(\.full_name) ?? []
+        ], as: Page<Repo>.self)
+        async let shared = contributed(github, since: since)
+        return try await Self.mixed(shared, own.items?.map(\.full_name) ?? [], limit: 10)
+    }
+
+    /// Repos you've opened pull requests in lately, which is how work in an organisation shows up.
+    private func contributed(_ github: GitHubMCP, since: String) async throws -> [String] {
+        try await github.call("search_pull_requests", [
+            "query": "author:@me updated:>=\(since)", "sort": "updated", "order": "desc", "perPage": 50,
+        ], as: Page<PullRequest>.self).items?.compactMap(\.fullName) ?? []
+    }
+
+    /// Takes turns between the lists, so neither crowds out the other, and skips repeats.
+    nonisolated static func mixed(_ a: [String], _ b: [String], limit: Int) -> [String] {
+        var seen = Set<String>()
+        let lists = [a, b].map { list in list.filter { seen.insert($0).inserted } }
+        let longest = lists.map(\.count).max() ?? 0
+        return Array((0..<longest).flatMap { i in lists.compactMap { i < $0.count ? $0[i] : nil } }.prefix(limit))
     }
 
     private nonisolated static func pulls(_ github: GitHubMCP, _ filter: String) async throws -> [PullRequest] {
@@ -353,12 +373,13 @@ final class GitHubStore: ObservableObject {
                               as: Page<PullRequest>.self).items ?? []
     }
 
-    private nonisolated static func runs(_ github: GitHubMCP, _ name: String) async throws -> RepoRuns? {
+    private nonisolated static func runs(_ github: GitHubMCP, _ name: String, me: String) async throws -> RepoRuns? {
         let parts = name.split(separator: "/").map(String.init)
         guard parts.count == 2 else { return nil }
-        let page = try await github.call("actions_list", [
-            "method": "list_workflow_runs", "owner": parts[0], "repo": parts[1], "perPage": 5,
-        ], as: RunPage.self)
+        var query: [String: Any] = ["method": "list_workflow_runs", "owner": parts[0], "repo": parts[1], "perPage": 5]
+        // In someone else's repo, only your own runs matter.
+        if parts[0].lowercased() != me.lowercased() { query["workflow_runs_filter"] = ["actor": me] }
+        let page = try await github.call("actions_list", query, as: RunPage.self)
         guard let runs = page.workflow_runs, !runs.isEmpty else { return nil }
         return RepoRuns(name: name, runs: Array(runs.prefix(5)))
     }

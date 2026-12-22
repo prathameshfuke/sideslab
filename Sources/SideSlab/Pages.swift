@@ -3,6 +3,7 @@ import SwiftUI
 struct ClaudePage: View {
     @ObservedObject var store: ClaudeStore
     let close: () -> Void
+    @State private var showsOlder = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -21,10 +22,23 @@ struct ClaudePage: View {
             .font(.system(size: 11))
             if let problem = store.problem {
                 Text(problem).font(.system(size: 12)).foregroundStyle(Color.soft)
-            } else if store.agents.isEmpty {
-                Text("No agents running").foregroundStyle(Color.soft)
             } else {
-                Rows { ForEach(store.agents) { agent in AgentRow(agent: agent) { close(); ClaudeStore.open(agent) } } }
+                Rows {
+                    if store.agents.isEmpty {
+                        Text(store.agentsDate == nil ? "Loading…" : "No active agents").foregroundStyle(Color.soft).frame(height: 26)
+                    }
+                    ForEach(store.agents + (showsOlder ? store.older : [])) { agent in
+                        AgentRow(agent: agent) { close(); ClaudeStore.open(agent) }
+                    }
+                    if !store.older.isEmpty {
+                        Button { withAnimation(.snappy(duration: 0.25)) { showsOlder.toggle() } } label: {
+                            Text(showsOlder ? "Hide older" : "Show \(store.older.count) older").font(.system(size: 12))
+                                .foregroundStyle(Color.soft).frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(RowPress())
+                    }
+                }
             }
         }
     }
@@ -107,7 +121,7 @@ private struct AgentRow: View {
                     Text("Open").font(.system(size: 12, weight: .semibold)).foregroundStyle(.black)
                         .padding(.horizontal, 12).padding(.vertical, 5).background(.white, in: Capsule())
                 } else {
-                    Text(agent.detail).font(.system(size: 12)).foregroundStyle(Color.soft)
+                    Text(agent.need == .idle ? idle : agent.detail).font(.system(size: 12)).foregroundStyle(Color.soft)
                 }
             }
             .frame(minHeight: agent.need == .you ? 38 : 26)
@@ -115,6 +129,12 @@ private struct AgentRow: View {
         }
         .buttonStyle(RowPress())
         .help(agent.cwd ?? "")
+    }
+
+    private var idle: String {
+        guard let since = agent.lastActive else { return "Idle" }
+        let time = Duration.seconds(max(60, Date.now.timeIntervalSince(since)))
+        return "Idle " + time.formatted(.units(allowed: [.days, .hours, .minutes], width: .narrow, maximumUnitCount: 1))
     }
 }
 
