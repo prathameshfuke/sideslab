@@ -27,6 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build universal app
+        env:
+          SIGNING_CERT: ${{ secrets.SIGNING_CERT }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
         run: |
           swift build -c release --arch arm64 --arch x86_64
           bin="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
@@ -42,7 +45,27 @@ jobs:
             plutil -replace CFBundleShortVersionString -string "${GITHUB_REF_NAME#v}" "$app/Contents/Info.plist"
           fi
           plutil -replace CFBundleVersion -string "$GITHUB_RUN_NUMBER" "$app/Contents/Info.plist"
-          codesign --force --sign - "$app"
+          # The same key every time, so macOS keeps permissions such as Calendar across updates.
+          if [ -n "$SIGNING_CERT" ]; then
+            keychain="$RUNNER_TEMP/signing.keychain-db"
+            pass="$(uuidgen)"
+            security create-keychain -p "$pass" "$keychain"
+            security unlock-keychain -p "$pass" "$keychain"
+            base64 -D <<< "$SIGNING_CERT" > "$RUNNER_TEMP/id.p12"
+            security import "$RUNNER_TEMP/id.p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign > /dev/null
+            rm "$RUNNER_TEMP/id.p12"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pass" "$keychain" > /dev/null
+            security list-keychains -d user -s "$keychain" login.keychain-db
+            identity="$(security find-identity -p codesigning "$keychain" | awk '/SideSlab Signing/ { print $2; exit }')"
+            codesign --force --sign "$identity" --keychain "$keychain" "$app"
+            security delete-keychain "$keychain"
+            codesign -d -r- "$app" 2>&1 | grep 'certificate'
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "Releases need the SIGNING_CERT secret, or updates lose their permissions." >&2
+            exit 1
+          else
+            codesign --force --sign - "$app" # forks have no key
+          fi
           codesign --verify --strict "$app"
           lipo -archs "$app/Contents/MacOS/SideSlab"
           cd dist
