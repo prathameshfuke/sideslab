@@ -102,7 +102,8 @@ final class FindStore: ObservableObject {
         }
         all += Self.ranked(everything() + quitting(text), for: text, picks: picks)
         all += searches(text)
-        all += files.filter { file in !all.contains { $0.id == file.id } }
+        let known = Set(all.map(\.id))
+        all += files.filter { !known.contains($0.id) && !known.contains("code \($0.id)") }
         results = Array(all.prefix(40))
         // Files arrive late and shouldn't move the selection.
         if hadMoved, let kept, let i = results.firstIndex(where: { $0.id == kept }) { selected = i }
@@ -279,7 +280,7 @@ final class FindStore: ObservableObject {
             guard let raw = MDQueryGetResultAtIndex(query, i) else { return nil }
             let item = Unmanaged<MDItem>.fromOpaque(raw).takeUnretainedValue()
             guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String, !path.hasPrefix(library),
-                  !path.contains("/node_modules/"), !path.contains("/.") else { return nil }
+                  !path.contains("/node_modules/"), !path.contains("/__pycache__"), !path.contains("/.") else { return nil }
             return (path, MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date ?? .distantPast)
         }.sorted { $0.1 > $1.1 }.prefix(8).map(\.0)
     }
@@ -335,7 +336,7 @@ private struct FindRow: View {
             .frame(width: 20, height: 20)
             Text(command.title).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
-            Text(command.detail).font(.system(size: 11)).foregroundStyle(isSelected ? Color(white: 0.35) : Color.soft).lineLimit(1).frame(maxWidth: 110, alignment: .trailing)
+            Text(command.detail.count > 22 ? command.detail.prefix(21) + "…" : command.detail).font(.system(size: 11)).foregroundStyle(isSelected ? Color(white: 0.35) : Color.soft).fixedSize()
         }
         .padding(.horizontal, 8)
         .frame(height: 32)

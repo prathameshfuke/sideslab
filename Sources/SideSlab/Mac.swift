@@ -163,8 +163,8 @@ final class MacStore: ObservableObject {
             let last = last
             let (now, ticks) = await Task.detached(priority: .utility) { Vitals.read(since: last) }.value
             self.last = ticks
-            withAnimation(.snappy(duration: 0.4)) { self.now = now }
             if round % 3 == 0, let text = try? await Shell.run("/bin/ps", ["-Aceo", "pcpu=,rss=,comm="]) { busy = Array(BusyApp.parse(text).prefix(4)) }
+            withAnimation(.snappy(duration: 0.4)) { self.now = now }
             round += 1
             // The second look comes quickly, because CPU use needs two.
             try? await Task.sleep(for: .seconds(round == 1 ? 0.6 : 2))
@@ -207,7 +207,8 @@ struct MacPage: View {
                     Gauge(name: "Disk free", value: free.formatted(.byteCount(style: .file, allowedUnits: [.gb, .tb], spellsOutZero: false)), level: disk)
                 }
             }
-            Rows {
+            // Appears all at once. Rows added above others later would leave the list scrolled down.
+            if now.memory != nil { Rows {
                 if let watts = now.watts {
                     MacRow(title: "Power", detail: watts.formatted(.number.precision(.fractionLength(1))) + " W")
                 }
@@ -234,7 +235,7 @@ struct MacPage: View {
                     }
                     .frame(height: 30)
                 }
-            }
+            } }
         }
         .task { await store.watch() }
     }
