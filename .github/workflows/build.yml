@@ -14,13 +14,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test
+
   build:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - name: Test
-        run: swift test
       - name: Build universal app
         run: |
           swift build -c release --arch arm64 --arch x86_64
@@ -47,7 +52,7 @@ jobs:
 
   release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
