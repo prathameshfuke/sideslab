@@ -28,7 +28,7 @@ struct Command: Identifiable {
     var run: @MainActor () -> Void
 
     /// False for rows that are different each time, which can't have an alias, a shortcut or a pin.
-    var isLasting: Bool { !["clip ", "answer", "quit ", "act ", "item ", "ask", "search ", "url", "define", "agent ", "port ", "remind"].contains(where: id.hasPrefix) }
+    var isLasting: Bool { !["clip ", "answer", "quit ", "act ", "item ", "search ", "url", "define", "agent ", "port ", "remind"].contains(where: id.hasPrefix) }
 }
 
 @MainActor
@@ -465,7 +465,7 @@ final class FindStore: ObservableObject {
             }
         }
         all += Mac.panes.map { name, id, words in
-            Command(id: "pane \(id)", title: name, detail: "Settings", icon: .symbol("gearshape.2"), words: "settings " + words) {
+            Command(id: "pane \(id)", title: name + " settings", detail: "System", icon: .symbol("gearshape.2"), words: words) {
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:\(id)")!)
             }
         }
@@ -572,7 +572,7 @@ final class FindStore: ObservableObject {
         }
     }
 
-    /// Commands that take the rest of what you type: "define word", "ask why is the sky blue", "remind me to call mum at 5pm".
+    /// Commands that take the rest of what you type: "define word", "remind me to call mum at 5pm".
     private func special(_ text: String) -> [Command] {
         var all: [Command] = []
         let lower = text.lowercased()
@@ -590,7 +590,6 @@ final class FindStore: ObservableObject {
                 })
             }
         }
-        if lower.hasPrefix("ask "), text.count > 4 { all.append(ask(String(text.dropFirst(4)))) }
         // A saved item with its name typed first gets the rest: "greeting Sam".
         for item in prefs.saved where item.takesQuery && !item.isLink && lower.hasPrefix(item.name.lowercased() + " ") {
             let words = String(text.dropFirst(item.name.count + 1))
@@ -601,29 +600,15 @@ final class FindStore: ObservableObject {
         return all
     }
 
-    /// Uses the Claude Code login you already have. It can only answer: every tool is switched off.
-    private func ask(_ question: String) -> Command {
-        Command(id: "ask", title: "Ask Claude: \(question)", detail: "Claude", icon: .symbol("sparkles"), verb: "Ask", stays: true) { [weak self] in
-            self?.read(question) {
-                guard let claude = Shell.find("claude") else { return "Install Claude Code and sign in to use this." }
-                do {
-                    return try await Shell.run(claude, ["-p", "Question:\n" + question, "--model", "sonnet", "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
-                                                       "--system-prompt", "Answer in plain text without Markdown, as briefly as the question allows."], timeout: 120)
-                } catch { return "Claude didn't answer. Check that claude works in Terminal." }
-            }
-        }
-    }
-
     /// Links that take what you type: "google swift actors" uses that link, anything else offers them all at the end.
     private func searches(_ text: String) -> [Command] {
-        let links = prefs.saved.filter { $0.takesQuery && $0.isLink }.map { link in
+        prefs.saved.filter { $0.takesQuery && $0.isLink }.map { link in
             let named = text.lowercased().hasPrefix(link.name.lowercased() + " ")
             let words = named ? String(text.dropFirst(link.name.count + 1)) : text
             return (named, Command(id: "search \(link.id)", title: "\(link.name): \(words)", detail: "Web", icon: .symbol("magnifyingglass")) {
                 if let url = link.link(for: words) { NSWorkspace.shared.open(url) }
             })
         }.sorted { $0.0 && !$1.0 }.map(\.1)
-        return links + (text.count > 2 && !text.lowercased().hasPrefix("ask ") ? [ask(text)] : [])
     }
 
     private func saved(_ item: Saved) -> Command {

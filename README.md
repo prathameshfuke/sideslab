@@ -66,7 +66,7 @@
 - Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>F</kbd> and type to open apps, files, settings, repos, pull requests, agents, shortcuts and scripts
 - Lists inside it: clipboard history, emoji and symbols, open windows, the current app's menus, file contents, your schedule, contacts, notes and running processes
 - Answers as you type: `15% of 80`, `10 km in miles`, `100 usd in inr`, `5pm london in tokyo`, `days until 31 mar`
-- `define`, `remind me to` and `ask` followed by anything. Ask uses your Claude Code login
+- `define` followed by a word, and `remind me to` followed by anything
 - Snippets that expand as you type a keyword in any app, and links that take a search. Import both from Raycast
 - Press <kbd>Command</kbd> <kbd>K</kbd> on anything for more actions, or to pin it, name it or give it a shortcut
 - Move and resize windows, copy text from the screen, pick a color, and control sound, Wi-Fi and power
@@ -154,7 +154,7 @@ SideSlab has no account, server or tracking.
 - **Approvals** are off until you turn them on, which adds a hook to `~/.claude/settings.json`. Turning them off removes it, so do that before you uninstall. Requests stay on your Mac, and nothing is ever approved without your click.
 - **It only changes things on GitHub** when you click to re-run or cancel a build. Your GitHub login is held in memory and never saved.
 - **Extra Claude accounts** are signed in and stored by Claude Code itself.
-- **Find** searches on your Mac. What you type only leaves it when you pick a web search or Ask Claude, which sends your question to Anthropic. Currency sums download the day's rates from frankfurter.dev, without the amount. Snippets are saved as plain text, so don't keep passwords in them.
+- **Find** searches on your Mac. What you type only leaves it when you pick a web search. Currency sums download the day's rates from frankfurter.dev, without the amount. Snippets are saved as plain text, so don't keep passwords in them.
 - **Clipboard history** is off until you turn it on. It stays in memory, clears when you quit, and skips what password managers mark as private. Text you pin is saved as plain text.
 - **Snippet keywords** are off until you turn them on. SideSlab then watches your typing for them, keeps only the last few letters, and never saves or sends them.
 
