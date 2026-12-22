@@ -452,8 +452,6 @@ struct DayPage: View {
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
                         Text(clock(left)).font(.system(size: 30, weight: .semibold)).monospacedDigit()
-                            .contentTransition(.numericText(countsDown: true))
-                            .animation(.snappy, value: Int(left))
                         Text(timer.phase == .focus ? "Focus" : "Break").foregroundStyle(Color.soft)
                         Spacer()
                         if !timer.isIdle { Button("Reset") { timer.reset() }.buttonStyle(Pill(quiet: true)) }

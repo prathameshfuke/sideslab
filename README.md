@@ -74,7 +74,7 @@
 - Press <kbd>Command</kbd> <kbd>K</kbd> on anything for more actions, or to pin it, name it or give it a shortcut
 - Move and resize windows, copy text from the screen, pick a color, and control sound, Wi-Fi and power
 
-It's a native app of a few megabytes that uses about 25 MB of memory.
+It's a native app of a few megabytes that uses about 30 MB of memory.
 
 ## Install
 

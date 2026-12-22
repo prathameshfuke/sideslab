@@ -253,7 +253,8 @@ private struct Gauge: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(name).font(.system(size: 11)).foregroundStyle(Color.soft)
-            Text(value).font(.system(size: 17, weight: .semibold)).monospacedDigit().contentTransition(.numericText()).lineLimit(1).minimumScaleFactor(0.7)
+            // No rolling digits: macOS keeps memory for every number it rolls, which adds up when they change all the time.
+            Text(value).font(.system(size: 17, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
             Meter(value: min(1, max(0, level)), height: 5)
         }
         .accessibilityElement(children: .combine)
