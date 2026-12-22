@@ -4,6 +4,7 @@ struct LocalRepo: Identifiable, Equatable {
     var path: String
     var changed = 0
     var ahead = 0
+    var conflicts = 0
     var hasUpstream = false
 
     var id: String { path }
@@ -11,7 +12,7 @@ struct LocalRepo: Identifiable, Equatable {
     var needsWork: Bool { changed > 0 || ahead > 0 }
 
     var detail: String {
-        [ahead > 0 ? "\(ahead) to push" : nil, changed > 0 ? "\(changed) changed" : nil]
+        [conflicts > 0 ? (conflicts == 1 ? "1 conflict" : "\(conflicts) conflicts") : nil, ahead > 0 ? "\(ahead) to push" : nil, changed > 0 ? "\(changed) changed" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -24,6 +25,7 @@ struct LocalRepo: Identifiable, Equatable {
                 ahead = Int(line.dropFirst(13).prefix { $0.isNumber }) ?? 0
             } else if !line.hasPrefix("#") {
                 changed += 1
+                if line.hasPrefix("u ") { conflicts += 1 }
             }
         }
     }
@@ -87,7 +89,7 @@ final class LocalStore: ObservableObject {
             }
             return all
         }
-        repos = found.filter(\.needsWork).sorted { ($1.ahead, $0.name) < ($0.ahead, $1.name) }
+        repos = found.filter(\.needsWork).sorted { ($1.conflicts, $1.ahead, $0.name) < ($0.conflicts, $0.ahead, $1.name) }
         ports = Port.grouped(Port.parse((try? await listening) ?? ""))
     }
 

@@ -277,7 +277,12 @@ struct GitHubPage: View {
                         .accessibilityAddTraits(.isHeader)
                         ForEach(group.items) { pull in
                             StoryRow(number: pull.number, title: pull.title, isNew: group.status.needsYou,
-                                     detail: [pull.repo, ago(pull.updated_at), comments(pull.comments ?? 0)]) { Links.github(pull.html_url) }
+                                     detail: [pull.hasConflicts && group.status != .conflicts ? "Conflicts" : "", pull.repo, ago(pull.updated_at),
+                                              group.status == .review ? pull.size : comments(pull.comments ?? 0)]) { Links.github(pull.html_url) }
+                                .contextMenu {
+                                    Button("Copy link") { copy(pull.html_url) }
+                                    if let branch = pull.details?.head?.ref { Button("Copy branch name") { copy(branch) } }
+                                }
                         }
                     } }
                 }
@@ -318,6 +323,11 @@ struct GitHubPage: View {
                 Task { await store.refresh(olderThan: 0) }
             }
         } else { Text("Loading…").foregroundStyle(Color.soft) }
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func comments(_ count: Int) -> String { count == 0 ? "" : count == 1 ? "1 comment" : "\(count) comments" }

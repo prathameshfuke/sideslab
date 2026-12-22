@@ -26,7 +26,7 @@ struct GitHubMCP {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("true", forHTTPHeaderField: "X-MCP-Readonly")
-        request.setValue("actions,repos,pull_requests", forHTTPHeaderField: "X-MCP-Toolsets")
+        request.setValue("actions,repos,pull_requests,issues", forHTTPHeaderField: "X-MCP-Toolsets")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": ["name": tool, "arguments": arguments],
@@ -143,13 +143,42 @@ struct PullRequest: Decodable, Identifiable {
     var draft: Bool?
     var comments: Int?
     var updated_at: String?
+    /// Filled in from a second request, because search leaves these out.
+    var details: Details?
+
+    struct Details: Decodable {
+        struct Head: Decodable { var ref: String }
+        /// GitHub's word for it: dirty means conflicts, clean means nothing stops a merge, unknown means it's still working it out.
+        var mergeable_state: String?
+        var additions: Int?
+        var deletions: Int?
+        var head: Head?
+    }
+
+    var hasConflicts: Bool { details?.mergeable_state == "dirty" }
+    var size: String {
+        guard let more = details?.additions, let less = details?.deletions else { return "" }
+        return "+\(more) −\(less)"
+    }
     var repo: String { fullName?.split(separator: "/").last.map(String.init) ?? "" }
     var fullName: String? { repository_url?.components(separatedBy: "/repos/").last }
 
     enum Status: String, CaseIterable {
-        case review = "Needs your review", failing = "Checks failing", changes = "Changes requested"
-        case approved = "Approved", waiting = "Waiting for review", draft = "Drafts"
-        var needsYou: Bool { self == .review || self == .failing || self == .changes }
+        case review = "Needs your review", conflicts = "Merge conflicts", failing = "Checks failing", changes = "Changes requested"
+        case ready = "Ready to merge", approved = "Approved", waiting = "Waiting for review", draft = "Drafts", issues = "Issues assigned to you"
+        var needsYou: Bool { [.review, .conflicts, .failing, .changes, .ready].contains(self) }
+
+        /// What to say when a pull request gets here. Failing checks already have their own build alert.
+        var alert: String? {
+            switch self {
+            case .review: return "Your review is requested"
+            case .conflicts: return "Merge conflicts"
+            case .changes: return "Changes requested"
+            case .ready: return "Ready to merge"
+            case .approved: return "Approved"
+            case .failing, .waiting, .draft, .issues: return nil
+            }
+        }
     }
 
     struct Group: Identifiable {
@@ -159,15 +188,28 @@ struct PullRequest: Decodable, Identifiable {
     }
 
     /// Puts each pull request in one group: the first that applies, starting with what needs you.
-    static func grouped(review: [PullRequest], mine: [PullRequest], failing: Set<Int>, changes: Set<Int>, approved: Set<Int>) -> [Group] {
+    static func grouped(review: [PullRequest], mine: [PullRequest], failing: Set<Int>, changes: Set<Int>, approved: Set<Int>,
+                        issues: [PullRequest] = []) -> [Group] {
         var groups = Dictionary(grouping: mine) { pull -> Status in
             if pull.draft == true { return .draft }
+            if pull.hasConflicts { return .conflicts }
             if failing.contains(pull.id) { return .failing }
             if changes.contains(pull.id) { return .changes }
-            return approved.contains(pull.id) ? .approved : .waiting
+            guard approved.contains(pull.id) else { return .waiting }
+            return pull.details?.mergeable_state == "clean" ? .ready : .approved
         }
         groups[.review] = review.isEmpty ? nil : review
+        groups[.issues] = issues.isEmpty ? nil : issues
         return Status.allCases.compactMap { status in groups[status].map { Group(status: status, items: $0) } }
+    }
+
+    /// Pull requests that moved to a group worth hearing about.
+    static func moved(from old: [Int: Status], to groups: [Group]) -> [(pull: PullRequest, status: Status)] {
+        groups.flatMap { group in
+            // Ready is a step on from approved, so losing it for a moment isn't news.
+            group.items.filter { old[$0.id] != group.status && !(group.status == .approved && old[$0.id] == .ready) }
+                .map { ($0, group.status) }
+        }.filter { $0.1.alert != nil }
     }
 }
 
@@ -184,6 +226,8 @@ final class GitHubStore: ObservableObject {
 
     private var token: (account: String, value: String)?
     private var alerted: Set<Int>?
+    private var pullStatus: [Int: PullRequest.Status]?
+    private var details: [Int: PullRequest.Details] = [:]
     private var refreshed = Date.distantPast
     private var loading = false
 
@@ -246,15 +290,57 @@ final class GitHubStore: ObservableObject {
         async let failing = Self.pulls(github, "author:@me status:failure")
         async let changes = Self.pulls(github, "author:@me review:changes_requested")
         async let approved = Self.pulls(github, "author:@me review:approved")
-        pulls = try await PullRequest.grouped(
-            review: review, mine: mine, failing: Set(failing.map(\.id)),
-            changes: Set(changes.map(\.id)), approved: Set(approved.map(\.id)))
+        // Extras. The list still shows without them.
+        async let issues = try? github.call("search_issues", [
+            "query": "is:open is:issue archived:false assignee:@me", "sort": "updated", "order": "desc", "perPage": 20,
+        ], as: Page<PullRequest>.self).items
+        let (asked, own) = try await (review, mine)
+        await loadDetails(github, own + asked)
+        func detailed(_ list: [PullRequest]) -> [PullRequest] {
+            list.map { var pull = $0; pull.details = details[pull.id]; return pull }
+        }
+        let groups = try await PullRequest.grouped(
+            review: detailed(asked), mine: detailed(own), failing: Set(failing.map(\.id)),
+            changes: Set(changes.map(\.id)), approved: Set(approved.map(\.id)), issues: issues ?? [])
+        pulls = groups
+        if let pullStatus, Prefs.shared.alertPulls {
+            for (pull, status) in PullRequest.moved(from: pullStatus, to: groups) {
+                Notifier.post(status.alert ?? "", "\(pull.repo) #\(pull.number): \(pull.title)", link: pull.html_url)
+            }
+        }
+        pullStatus = Dictionary(groups.flatMap { group in group.items.map { ($0.id, group.status) } }, uniquingKeysWith: { a, _ in a })
+    }
+
+    // ponytail: one request per pull request, for the first 30. GitHub's MCP server has no way to ask for several at once.
+    private func loadDetails(_ github: GitHubMCP, _ pulls: [PullRequest]) async {
+        let found = await withTaskGroup(of: (Int, PullRequest.Details?).self) { group in
+            for pull in pulls.prefix(30) {
+                guard let parts = pull.fullName?.split(separator: "/").map(String.init), parts.count == 2 else { continue }
+                group.addTask {
+                    (pull.id, try? await github.call("pull_request_read", [
+                        "method": "get", "owner": parts[0], "repo": parts[1], "pullNumber": pull.number,
+                    ], as: PullRequest.Details.self))
+                }
+            }
+            var all: [Int: PullRequest.Details] = [:]
+            for await (id, details) in group { all[id] = details }
+            return all
+        }
+        let open = Set(pulls.map(\.id))
+        details = details.filter { open.contains($0.key) }.merging(found) { old, new in
+            // GitHub works conflicts out again after every push. Until then, go by what it last said.
+            var new = new
+            if new.mergeable_state == "unknown" { new.mergeable_state = old.mergeable_state }
+            return new
+        }
     }
 
     func forget() {
         token = nil
         refreshed = .distantPast
         alerted = nil
+        pullStatus = nil
+        details = [:]
         repos = nil
         pulls = nil
         news = nil

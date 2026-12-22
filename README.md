@@ -37,9 +37,11 @@
 
 **GitHub**
 - Recent builds for your repos and the ones you contribute to, with the log when one fails
-- Open pull requests grouped by status: needs your review, checks failing, changes requested, approved, waiting, drafts
+- Open pull requests grouped by status: needs your review, merge conflicts, checks failing, changes requested, ready to merge, approved, waiting, drafts
+- Alerts when a pull request gets conflicts, needs your review or is ready to merge
+- Issues assigned to you
 - Your notifications
-- Local repos with uncommitted or unpushed work, and dev servers that are running
+- Local repos with conflicts, uncommitted or unpushed work, and dev servers that are running
 
 **Day**
 - Your next meeting, with a Join button for video calls

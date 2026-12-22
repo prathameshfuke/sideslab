@@ -107,6 +107,30 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(groups.map { $0.items.map(\.id) }, [[9], [2], [3], [4], [1], [5]])
     }
 
+    func testConflictsAndReadyComeFromGitHubsMergeState() {
+        func pull(_ id: Int, _ state: String, draft: Bool = false) -> PullRequest {
+            PullRequest(id: id, number: id, title: "", html_url: "", draft: draft, details: .init(mergeable_state: state))
+        }
+        let groups = PullRequest.grouped(
+            review: [], mine: [pull(1, "dirty"), pull(2, "clean"), pull(3, "clean"), pull(4, "blocked"), pull(5, "dirty", draft: true)],
+            failing: [1], changes: [], approved: [1, 2, 4], issues: [pull(6, "")])
+        XCTAssertEqual(groups.map(\.status), [.conflicts, .ready, .approved, .waiting, .draft, .issues])
+        XCTAssertEqual(groups.map { $0.items.map(\.id) }, [[1], [2], [4], [3], [5], [6]])
+
+        let moved = PullRequest.moved(from: [1: .waiting, 2: .ready, 3: .draft, 4: .ready, 5: .waiting], to: groups)
+        XCTAssertEqual(moved.map(\.pull.id), [1], "only the new conflict is news")
+        XCTAssertEqual(PullRequest.moved(from: [:], to: groups).map(\.status), [.conflicts, .ready, .approved])
+    }
+
+    func testPullRequestDetailsDecode() throws {
+        let details = try JSONDecoder().decode(PullRequest.Details.self, from: Data(
+            #"{"mergeable_state":"dirty","additions":12,"deletions":3,"head":{"ref":"fix/x","sha":"1"}}"#.utf8))
+        let pull = PullRequest(id: 1, number: 1, title: "", html_url: "", details: details)
+        XCTAssertTrue(pull.hasConflicts)
+        XCTAssertEqual(pull.size, "+12 −3")
+        XCTAssertEqual(details.head?.ref, "fix/x")
+    }
+
     func testNewsLinksOpenThePageForPeople() throws {
         let news = try JSONDecoder().decode([News].self, from: Data("""
         [{"id":"1","reason":"mention","unread":true,"updated_at":"2026-12-22T06:02:15Z",
@@ -248,6 +272,7 @@ final class DataTests: XCTestCase {
     func testGitStatus() {
         let repo = LocalRepo(path: "/x/shop", status: "# branch.head main\n# branch.ab +3 -1\n1 .M N... file\n? new\n")
         XCTAssertEqual(repo.detail, "3 to push, 2 changed")
+        XCTAssertEqual(LocalRepo(path: "/x", status: "u UU N... 1 2 3 4 a b c file\n1 .M N... x\n").detail, "1 conflict, 2 changed")
         XCTAssertFalse(LocalRepo(path: "/x", status: "# branch.head main\n# branch.ab +0 -4\n").needsWork)
     }
 

@@ -282,6 +282,10 @@ private struct AlertSettings: View {
         Form {
             Section("Notify me when") {
                 Toggle("A build fails", isOn: $prefs.alertBuilds)
+                Toggle(isOn: $prefs.alertPulls) {
+                    Text("A pull request changes")
+                    Text("Merge conflicts, review requests, changes requested, approved and ready to merge.")
+                }
                 Toggle("An agent needs me", isOn: $prefs.alertAgents)
                 Toggle("An agent finishes after a minute or more", isOn: $prefs.alertFinished)
                 Toggle("A focus session or break ends", isOn: $prefs.alertTimer)
@@ -305,7 +309,7 @@ private struct AlertSettings: View {
                 Text("Alerts go to Notification Center without a sound, and SideSlab slides out afterwards if something still needs you.").foregroundStyle(.secondary)
             }
             Section {
-                Text("Builds are checked every 2 minutes. Agents are checked every few seconds.").foregroundStyle(.secondary)
+                Text("Builds and pull requests are checked every 2 minutes. Agents are checked every few seconds.").foregroundStyle(.secondary)
             }
         }
     }

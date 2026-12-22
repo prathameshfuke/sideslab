@@ -90,7 +90,7 @@ final class AppModel {
         } else if prefs.alertAgents || prefs.alertFinished || prefs.popAgents, !prefs.isHidden(.claude) {
             Task { await claude.watchAgents() }
         }
-        if visible == .github || (prefs.alertBuilds && !prefs.isHidden(.github)) {
+        if visible == .github || ((prefs.alertBuilds || prefs.alertPulls) && !prefs.isHidden(.github)) {
             Task { await github.refresh(olderThan: visible == .github ? 60 : 120) }
         }
         if visible == .github, beat % 3 == 0 { Task { await local.refresh() } }

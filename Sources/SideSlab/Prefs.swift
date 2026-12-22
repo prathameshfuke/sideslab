@@ -53,6 +53,7 @@ final class Prefs: ObservableObject {
     @AppStorage("codeFolders") private var folderText = Prefs.defaultFolders
 
     @AppStorage("alertBuilds") var alertBuilds = true
+    @AppStorage("alertPulls") var alertPulls = true
     @AppStorage("alertAgents") var alertAgents = true
     @AppStorage("popAgents") var popAgents = true
     @AppStorage("alertFinished") var alertFinished = true
