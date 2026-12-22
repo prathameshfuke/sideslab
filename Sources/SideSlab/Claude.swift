@@ -12,8 +12,10 @@ struct Agent: Decodable, Identifiable, Equatable {
     var waitingFor: String?
     var pid: Int32?
     var startedAt: Double? // milliseconds
-    /// When its status last changed. Filled in from Claude Code's session files.
+    /// When its status last changed, or when a background agent asked its question. Filled in from Claude Code's files.
     var lastActive: Date?
+    /// What a background agent is asking.
+    var question: String?
 
     enum CodingKeys: String, CodingKey {
         case sessionId, name, cwd, status, state, waitingFor, pid, startedAt
@@ -32,6 +34,7 @@ struct Agent: Decodable, Identifiable, Equatable {
     var detail: String {
         switch need {
         case .you:
+            if let question, !question.isEmpty { return question }
             switch waitingFor {
             case "permission prompt": return "Needs your approval"
             case "input needed": return "Has a question"
@@ -43,10 +46,13 @@ struct Agent: Decodable, Identifiable, Equatable {
     }
 
     /// Waiting for you first, then working, each with the latest on top.
-    static func parse(_ json: String, active: [Int32: Date] = [:]) throws -> [Agent] {
+    static func parse(_ json: String, active: [Int32: Date] = [:], jobs: [String: Job] = [:]) throws -> [Agent] {
         try JSONDecoder().decode([Agent].self, from: Data(json.utf8)).map { agent in
             var agent = agent
-            agent.lastActive = agent.pid.flatMap { active[$0] } ?? agent.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
+            // Reopening a job restarts its process, so for jobs only the time of the last real step counts.
+            let job = agent.jobId.flatMap { jobs[$0] }
+            agent.question = job?.question
+            agent.lastActive = job?.lastStep ?? agent.pid.flatMap { active[$0] } ?? agent.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
             return agent
         }.sorted { a, b in
             a.need != b.need ? a.need.rawValue < b.need.rawValue : (a.lastActive ?? .distantPast) > (b.lastActive ?? .distantPast)
@@ -56,7 +62,34 @@ struct Agent: Decodable, Identifiable, Equatable {
     /// False for jobs whose process is gone and sessions nobody has touched for hours. Claude Code keeps listing both.
     func isCurrent(at now: Date = .now) -> Bool {
         guard pid != nil else { return false }
-        return need == .working || now.timeIntervalSince(lastActive ?? .distantPast) < 3 * 3600
+        // A question can wait a day. After that the work has usually moved on without it.
+        let hours: Double = need == .you ? 24 : 3
+        return need == .working || now.timeIntervalSince(lastActive ?? .distantPast) < hours * 3600
+    }
+}
+
+/// What Claude Code has on disk about a background agent.
+struct Job: Equatable {
+    var question: String?
+    var lastStep: Date?
+
+    init(question: String? = nil, lastStep: Date? = nil) { self.question = question; self.lastStep = lastStep }
+
+    init(state: Data, timeline: Data) {
+        struct State: Decodable { var needs: String? }
+        struct Step: Decodable { var at: String }
+        question = (try? JSONDecoder().decode(State.self, from: state))?.needs
+        lastStep = timeline.split(separator: 10).last
+            .flatMap { try? JSONDecoder().decode(Step.self, from: Data($0)) }
+            .flatMap { try? Date($0.at, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)) }
+    }
+
+    static func read(_ id: String) -> Job? {
+        guard id.wholeMatch(of: #/[\w-]+/#) != nil else { return nil }
+        let folder = URL(fileURLWithPath: NSHomeDirectory() + "/.claude/jobs/\(id)")
+        guard let state = try? Data(contentsOf: folder.appendingPathComponent("state.json")) else { return nil }
+        let timeline = try? Data(contentsOf: folder.appendingPathComponent("timeline.jsonl"), options: .alwaysMapped)
+        return Job(state: state, timeline: timeline ?? Data())
     }
 }
 
@@ -198,8 +231,11 @@ final class ClaudeStore: ObservableObject {
         defer { agentsDate = .now }
         do {
             let reply = try await Shell.run(claude, ["agents", "--json"])
-            let active = await Task.detached(priority: .utility) { Self.sessions().active }.value
-            let all = try Agent.parse(reply, active: active)
+            let ids = try Agent.parse(reply).compactMap(\.jobId)
+            let (active, jobs) = await Task.detached(priority: .utility) {
+                (Self.sessions().active, Dictionary(ids.map { ($0, Job.read($0)) }, uniquingKeysWith: { a, _ in a }).compactMapValues { $0 })
+            }.value
+            let all = try Agent.parse(reply, active: active, jobs: jobs)
             agents = all.filter { $0.isCurrent() }
             older = all.filter { !$0.isCurrent() }
             problem = nil

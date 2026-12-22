@@ -113,7 +113,7 @@ private struct AgentRow: View {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(agent.title).fontWeight(agent.need == .you ? .semibold : .regular).lineLimit(1)
-                    if agent.need == .you { Text(agent.detail).font(.system(size: 11)).foregroundStyle(Color.soft) }
+                    if agent.need == .you { Text(agent.detail).font(.system(size: 11)).foregroundStyle(Color.soft).lineLimit(1) }
                 }
                 .foregroundStyle(agent.need == .idle ? Color.soft : .white)
                 Spacer(minLength: 4)
@@ -128,7 +128,7 @@ private struct AgentRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(RowPress())
-        .help(agent.cwd ?? "")
+        .help(agent.question ?? agent.cwd ?? "")
     }
 
     private var idle: String {

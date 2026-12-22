@@ -27,6 +27,19 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(agents.filter { $0.isCurrent(at: now) }.map(\.id), ["long", "fresh", "earlier"])
     }
 
+    func testReopeningAnOldJobDoesNotMakeItsQuestionNew() throws {
+        let now = try Date("2026-12-22T12:00:00Z", strategy: .iso8601)
+        let state = Data(#"{"needs":"Commit and push?","updatedAt":"2026-12-22T11:06:47.422Z"}"#.utf8)
+        func job(_ asked: String) -> Job {
+            Job(state: state, timeline: Data("{\"at\":\"2026-12-01T08:00:00.000Z\"}\n{\"at\":\"\(asked)\",\"state\":\"blocked\"}\n".utf8))
+        }
+        let agents = try Agent.parse(#"[{"id":"old","pid":1,"state":"blocked"},{"id":"new","pid":2,"state":"blocked"}]"#,
+                                     active: [1: now, 2: now],
+                                     jobs: ["old": job("2026-12-13T08:08:16.095Z"), "new": job("2026-12-22T04:00:00.000Z")])
+        XCTAssertEqual(agents.filter { $0.isCurrent(at: now) }.map(\.id), ["new"])
+        XCTAssertEqual(agents[0].detail, "Commit and push?")
+    }
+
     func testRepoListsTakeTurnsWithoutRepeats() {
         XCTAssertEqual(GitHubStore.mixed(["o/a", "o/a", "o/b"], ["me/x", "o/b", "me/y"], limit: 3), ["o/a", "me/x", "o/b"])
     }
