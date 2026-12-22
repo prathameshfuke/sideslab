@@ -13,6 +13,9 @@ final class AppModel {
     let awake = KeepAwake()
     let music = MusicStore()
     let clipboard = ClipboardStore()
+    let shelf = ShelfStore()
+    let mac = MacStore()
+    let find = FindStore()
     private(set) var drawer: Drawer?
 
     private var settings: NSWindow?
@@ -26,7 +29,18 @@ final class AppModel {
         let drawer = Drawer { NotchView(drawer: $0, model: self) }
         self.drawer = drawer
         drawer.onChange = { [weak self] isOpen, tab in
+            self?.github.isVisible = isOpen && tab == .github
             if isOpen { self?.refresh(tab) } else { self?.tidy() }
+        }
+        drawer.onDrop = { [weak self] in self?.shelf.add($0) ?? false }
+        find.model = self
+        drawer.onFind = { [weak self] key in
+            switch key {
+            case .up: self?.find.move(-1)
+            case .down: self?.find.move(1)
+            case .run: self?.find.run()
+            case .other: self?.find.run(other: true)
+            }
         }
         claude.onNeed = { [weak self] in self?.slideOut() }
         claude.asking = { [weak self] in Set(self?.approvals.waiting.map(\.session) ?? []) }
@@ -61,10 +75,13 @@ final class AppModel {
     private func refresh(_ tab: Tab) {
         switch tab {
         case .claude: Task { await claude.refreshAgents() }; Task { await claude.refreshUsage() }
-        case .github: Task { await github.refresh(olderThan: 20) }; Task { await local.refresh() }
+        case .github: Task { await github.refresh(olderThan: 20); await github.loadJobs() }; Task { await local.refresh() }
         case .day: calendar.refresh()
         case .music: Task { await music.refresh() }
         case .clipboard: break
+        case .shelf: shelf.refresh()
+        case .mac: Task { await local.refreshPorts() }
+        case .find: find.open()
         }
     }
 
@@ -90,9 +107,14 @@ final class AppModel {
         } else if prefs.alertAgents || prefs.alertFinished || prefs.popAgents, !prefs.isHidden(.claude) {
             Task { await claude.watchAgents() }
         }
-        if visible == .github || ((prefs.alertBuilds || prefs.alertPulls) && !prefs.isHidden(.github)) {
-            Task { await github.refresh(olderThan: visible == .github ? 60 : 120) }
+        if visible == .github || ((prefs.alertBuilds || prefs.alertPassed || prefs.alertPulls) && !prefs.isHidden(.github)) {
+            Task {
+                await github.refresh(olderThan: 120)
+                await github.refreshBuilds(olderThan: github.isRunning ? (visible == .github ? 8 : 20) : (visible == .github ? 25 : 60))
+            }
         }
+        if visible == .mac, beat % 2 == 0 { Task { await local.refreshPorts() } }
+        if beat % 60 == 1 { mac.checkDisk() }
         if visible == .github, beat % 3 == 0 { Task { await local.refresh() } }
         if visible == .music { Task { await music.refresh() } }
         if visible == .day, beat % 12 == 0 { calendar.refresh() }

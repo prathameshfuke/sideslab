@@ -167,7 +167,7 @@ final class ClipboardStore: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         seen = NSPasteboard.general.changeCount
-        add(text)
+        if Prefs.shared.clipboardOn { add(text) }
     }
 
     func clear() { items = [] }

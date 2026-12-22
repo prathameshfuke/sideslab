@@ -36,12 +36,14 @@
 - Tokens used today
 
 **GitHub**
+- Your latest push, live: every job, the step it's on and the time left
+- An alert when your push passes or fails, with buttons to re-run the failed jobs or cancel
 - Recent builds for your repos and the ones you contribute to, with the log when one fails
 - Open pull requests grouped by status: needs your review, merge conflicts, checks failing, changes requested, ready to merge, approved, waiting, drafts
 - Alerts when a pull request gets conflicts, needs your review or is ready to merge
 - Issues assigned to you
 - Your notifications
-- Local repos with conflicts, uncommitted or unpushed work, and dev servers that are running
+- Local repos with conflicts, uncommitted or unpushed work
 
 **Day**
 - Your next meeting, with a Join button for video calls
@@ -52,6 +54,19 @@
 
 **Clipboard**
 - Text you copied recently. Click to copy it again
+
+**Shelf**
+- Drag files to the edge of the screen to park them, then drag them out wherever you need them, or AirDrop them all
+
+**Mac**
+- CPU, GPU, memory, chip temperature, battery, power and free disk space, and the apps using the most
+- Dev servers that are running, with a Stop button
+
+**Find**
+- Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>F</kbd> and type to open apps, files, repos, pull requests, agents and copied text
+- Sums and conversions, such as `15% of 80` or `10 km in miles`
+- Your own links and snippets, web searches, and commands such as Lock screen
+- Move the window you're using to a half, quarter or third of the screen
 
 It's a native app of a few megabytes that uses about 25 MB of memory.
 
@@ -75,7 +90,8 @@ curl -fsSL https://raw.githubusercontent.com/prathameshfuke/sideslab/main/instal
 |---|---|
 | Open | Move the pointer to the left edge of the screen and swipe right with two fingers, or press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>S</kbd> |
 | Close | Swipe back, press <kbd>Esc</kbd> or click anywhere else |
-| Switch tabs | Click a tab. If you opened it with the shortcut, <kbd>1</kbd> to <kbd>5</kbd> and the arrow keys work too |
+| Switch tabs | Click a tab. If you opened it with the shortcut, <kbd>1</kbd> to <kbd>8</kbd> and the arrow keys work too. While typing, hold <kbd>Command</kbd> with the number |
+| Search | Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>F</kbd>, pick with the arrow keys and press <kbd>Return</kbd>. <kbd>Command</kbd> <kbd>Return</kbd> does the second action, such as Show in Finder |
 | Change settings | Click the gear |
 
 In Settings you can record your own shortcut, move the notch to any side of the screen, adjust the swipe and animation, hide tabs, and choose your alerts. SideSlab stays quiet while your microphone is in use or another app is in full screen.
@@ -92,6 +108,7 @@ Every connection is optional. Connect only what you use.
 | Meetings | An account in Apple's Calendar app, such as Google, Outlook or iCloud. Then click **Connect** in the Day tab |
 | Music | [Spotify's Mac app](https://www.spotify.com/download/mac/) or Apple Music |
 | Clipboard | Click **Turn on** in the Clipboard tab |
+| Moving windows and pasting from Find | Allow Accessibility access in **Settings > Find** |
 
 ## If something isn't working
 
@@ -131,8 +148,9 @@ SideSlab has no account, server or tracking.
 
 - **It contacts** GitHub for your builds, pull requests, notifications and updates, and Spotify for cover art. Claude usage comes from asking Claude Code on your Mac.
 - **Approvals** are off until you turn them on, which adds a hook to `~/.claude/settings.json`. Turning them off removes it, so do that before you uninstall. Requests stay on your Mac, and nothing is ever approved without your click.
-- **It only reads** from GitHub. Your GitHub login is held in memory and never saved.
+- **It only changes things on GitHub** when you click to re-run or cancel a build. Your GitHub login is held in memory and never saved.
 - **Extra Claude accounts** are signed in and stored by Claude Code itself.
+- **Find** searches on your Mac. What you type only leaves it when you pick a web search. Snippets are saved as plain text, so don't keep passwords in them.
 - **Clipboard history** is off until you turn it on. It stays in memory, clears when you quit, and skips what password managers mark as private.
 
 ## Build it

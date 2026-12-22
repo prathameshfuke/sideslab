@@ -212,7 +212,7 @@ private struct AgentRow: View {
 }
 
 struct GitHubPage: View {
-    enum Section: String, CaseIterable { case builds = "Builds", pulls = "PRs", news = "News", local = "Local", ports = "Ports" }
+    enum Section: String, CaseIterable { case builds = "Builds", pulls = "PRs", news = "News", local = "Local" }
 
     @ObservedObject var store: GitHubStore
     @ObservedObject var local: LocalStore
@@ -221,7 +221,7 @@ struct GitHubPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let log = store.log { logView(log.title, log.text) } else {
+            if let log = store.log { logView(log.title, log.text) } else if let push = store.opened { PushDetail(store: store, push: push) } else {
                 HStack(spacing: 11) {
                     ForEach(Section.allCases, id: \.self) { item in
                         Button { withAnimation(.snappy(duration: 0.25)) { section = item } } label: {
@@ -248,7 +248,6 @@ struct GitHubPage: View {
         case .pulls: return (store.pulls ?? []).filter(\.status.needsYou).map(\.items.count).reduce(0, +)
         case .news: return store.news?.filter(\.unread).count ?? 0
         case .local: return local.repos.count
-        case .ports: return local.ports.count
         }
     }
 
@@ -260,7 +259,12 @@ struct GitHubPage: View {
                     Prompt(title: "No recent builds", text: "None of your recently updated repos have GitHub Actions runs.",
                            button: "Choose repos", action: openSettings)
                 } else {
-                    Rows { ForEach(repos) { repo in BuildRow(repo: repo) { run in Task { await store.showLog(repo, run) } } } }
+                    Rows {
+                        if let push = store.latest {
+                            PushCard(push: push, usual: store.usual(for: push)) { store.open(push) }.padding(.bottom, 6)
+                        }
+                        ForEach(repos) { repo in BuildRow(repo: repo) { store.open(repo.pushes.first) } }
+                    }
                 }
             } else { missing }
         case .pulls:
@@ -305,14 +309,6 @@ struct GitHubPage: View {
                     LinkRow(title: repo.name, detail: repo.detail) { NSWorkspace.shared.open(URL(fileURLWithPath: repo.path)) }
                 } }
             }
-        case .ports:
-            if local.ports.isEmpty { Text("No dev servers running").foregroundStyle(Color.soft) } else {
-                Rows { ForEach(local.ports) { port in
-                    LinkRow(title: "localhost:\(String(port.number))", detail: port.count > 1 ? "\(port.process), \(port.count) ports" : port.process) {
-                        NSWorkspace.shared.open(URL(string: "http://localhost:\(port.number)")!)
-                    }
-                } }
-            }
         }
     }
 
@@ -333,7 +329,7 @@ struct GitHubPage: View {
     private func comments(_ count: Int) -> String { count == 0 ? "" : count == 1 ? "1 comment" : "\(count) comments" }
 
     private func ago(_ date: String?) -> String {
-        guard let date = date.flatMap({ try? Date($0, strategy: .iso8601) }) else { return "" }
+        guard let date = date?.date else { return "" }
         return date.formatted(.relative(presentation: .numeric, unitsStyle: .narrow))
     }
 
@@ -360,30 +356,27 @@ struct GitHubPage: View {
 
 private struct BuildRow: View {
     let repo: RepoRuns
-    let showLog: (Run) -> Void
+    let open: () -> Void
 
     var body: some View {
         let latest = repo.runs[0]
-        HStack(spacing: 8) {
+        Button(action: open) { HStack(spacing: 8) {
             Text(repo.short).fontWeight(latest.outcome == .failed ? .semibold : .regular).lineLimit(1)
             Spacer(minLength: 4)
-            if latest.outcome == .failed {
-                Button("Log") { showLog(latest) }.buttonStyle(Pill(quiet: true))
-            }
+            if latest.outcome == .failed { Text("Failed").font(.system(size: 12)).foregroundStyle(Color.soft) }
             // Oldest to newest, so the latest run sits at the end.
-            HStack(spacing: 4) { ForEach(repo.runs.reversed()) { RunMark(outcome: $0.outcome) } }
+            HStack(spacing: 4) { ForEach(repo.runs.prefix(5).reversed()) { RunMark(outcome: $0.outcome) } }
         }
         .frame(height: 29)
-        .contentShape(Rectangle())
-        .onTapGesture { Links.github(latest.html_url) }
+        .contentShape(Rectangle()) }
+        .buttonStyle(RowPress())
         .help(latest.display_title ?? "")
-        .accessibilityElement(children: .contain)
         .accessibilityLabel("\(repo.short), latest build \(String(describing: latest.outcome))")
     }
 }
 
 /// Told apart by shape as well as brightness: × failed, ring running, dot passed.
-private struct RunMark: View {
+struct RunMark: View {
     let outcome: Run.Outcome
 
     var body: some View {

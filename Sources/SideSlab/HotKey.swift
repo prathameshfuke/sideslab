@@ -8,6 +8,7 @@ struct Shortcut: RawRepresentable, Equatable {
     var label: String
 
     static let standard = Shortcut(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(controlKey | optionKey), label: "S")
+    static let find = Shortcut(keyCode: UInt32(kVK_ANSI_F), modifiers: UInt32(controlKey | optionKey), label: "F")
     static let none = Shortcut(keyCode: .max, modifiers: 0, label: "")
 
     init(keyCode: UInt32, modifiers: UInt32, label: String) {

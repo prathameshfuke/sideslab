@@ -1,7 +1,8 @@
 import SwiftUI
 
 enum Tab: Int, CaseIterable, Identifiable {
-    case claude, github, day, music, clipboard
+    // The last tab is saved by number, so new ones go at the end.
+    case claude, github, day, music, clipboard, shelf, mac, find
 
     var id: Int { rawValue }
     var key: String { String(describing: self) }
@@ -13,6 +14,9 @@ enum Tab: Int, CaseIterable, Identifiable {
         case .day: return "Day"
         case .music: return "Music"
         case .clipboard: return "Clipboard"
+        case .shelf: return "Shelf"
+        case .mac: return "Mac"
+        case .find: return "Find"
         }
     }
 
@@ -23,20 +27,23 @@ enum Tab: Int, CaseIterable, Identifiable {
         case .day: return "calendar"
         case .music: return "music.note"
         case .clipboard: return "doc.on.clipboard"
+        case .shelf: return "tray"
+        case .mac: return "laptopcomputer"
+        case .find: return "magnifyingglass"
         }
     }
 
     var height: CGFloat {
         switch self {
-        case .claude, .github: return 284
+        case .claude, .github, .mac, .find: return 284
         case .day: return 246
         case .music: return 212
-        case .clipboard: return 232
+        case .clipboard, .shelf: return 232
         }
     }
 
     /// Tabs with a list need vertical swipes for scrolling.
-    var scrolls: Bool { self == .claude || self == .github || self == .clipboard }
+    var scrolls: Bool { self != .day && self != .music }
 
     static let maxHeight: CGFloat = 284
 }
@@ -79,6 +86,11 @@ struct NotchView: View {
         }
         .clipShape(shape)
         .contentShape(shape)
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !prefs.isHidden(.shelf), model.shelf.add(urls) else { return false }
+            drawer.select(.shelf)
+            return true
+        }
         .contextMenu {
             Button("Settings…", action: model.openSettings)
             Button("Quit SideSlab") { NSApp.terminate(nil) }
@@ -145,6 +157,9 @@ private struct PageStack: View, Equatable {
         case .github: GitHubPage(store: model.github, local: model.local, openSettings: model.openSettings)
         case .day: DayPage(calendar: model.calendar, timer: model.timer, awake: model.awake)
         case .music: MusicPage(store: model.music)
+        case .shelf: ShelfPage(store: model.shelf)
+        case .mac: MacPage(store: model.mac, local: model.local)
+        case .find: FindPage(store: model.find)
         case .clipboard: ClipboardPage(store: model.clipboard, close: { model.drawer?.close() })
         }
     }

@@ -40,6 +40,9 @@ final class Prefs: ObservableObject {
 
     @AppStorage("side") var side: Side = .left
     @AppStorage("shortcut") var shortcut: Shortcut = .standard
+    @AppStorage("findShortcut") var findShortcut: Shortcut = .find
+    @AppStorage("windowKeys") var windowKeys = false
+    @AppStorage("saved") private var savedText = ""
     @AppStorage("motion") var motion: MotionStyle = .fluid
     @AppStorage("sensitivity") var sensitivity = 1.0
     @AppStorage("haptics") var haptics = true
@@ -53,6 +56,9 @@ final class Prefs: ObservableObject {
     @AppStorage("codeFolders") private var folderText = Prefs.defaultFolders
 
     @AppStorage("alertBuilds") var alertBuilds = true
+    @AppStorage("alertPassed") var alertPassed = true
+    @AppStorage("alertDisk") var alertDisk = true
+    @AppStorage("shelf") private var shelfText = ""
     @AppStorage("alertPulls") var alertPulls = true
     @AppStorage("alertAgents") var alertAgents = true
     @AppStorage("popAgents") var popAgents = true
@@ -88,6 +94,17 @@ final class Prefs: ObservableObject {
     var accountFolders: [String] {
         get { accountText.split(separator: "\n").map(String.init) }
         set { accountText = newValue.joined(separator: "\n") }
+    }
+
+    var shelf: [String] {
+        get { shelfText.split(separator: "\n").map(String.init) }
+        set { shelfText = newValue.joined(separator: "\n") }
+    }
+
+    /// Links and snippets for the Find tab.
+    var saved: [Saved] {
+        get { savedText.isEmpty ? Saved.starters : (try? JSONDecoder().decode([Saved].self, from: Data(savedText.utf8))) ?? [] }
+        set { if let data = try? JSONEncoder().encode(newValue) { savedText = String(decoding: data, as: UTF8.self) } }
     }
 
     var folders: [String] {

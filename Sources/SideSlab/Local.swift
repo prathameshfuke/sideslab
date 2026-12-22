@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 struct LocalRepo: Identifiable, Equatable {
     var path: String
@@ -35,6 +35,7 @@ struct Port: Identifiable, Equatable {
     var number: Int
     var process: String
     var count = 1
+    var pid: Int32?
     var id: Int { number }
 
     /// Folds a program with many ports into one row, so it can't bury the rest.
@@ -52,14 +53,15 @@ struct Port: Identifiable, Equatable {
 
     private static let system: Set<String> = ["ControlCe", "ControlCenter", "rapportd", "sharingd", "identityservicesd"]
 
-    /// Reads `lsof -F cn`, where c lines name the process and n lines its addresses.
+    /// Reads `lsof -F pcn`, where p lines give its number, c lines name the process and n lines its addresses.
     static func parse(_ text: String) -> [Port] {
-        var process = "", found: [Int: Port] = [:]
+        var process = "", pid: Int32?, found: [Int: Port] = [:]
         for line in text.split(separator: "\n") {
+            if line.hasPrefix("p") { pid = Int32(line.dropFirst()) }
             if line.hasPrefix("c") { process = String(line.dropFirst()) }
             guard line.hasPrefix("n"), let number = line.split(separator: ":").last.flatMap({ Int($0) }),
                   number >= 1024, number < 49152, !system.contains(process) else { continue }
-            found[number] = Port(number: number, process: process)
+            found[number] = Port(number: number, process: process, pid: pid)
         }
         return found.values.sorted { $0.number < $1.number }
     }
@@ -69,15 +71,17 @@ struct Port: Identifiable, Equatable {
 final class LocalStore: ObservableObject {
     @Published private(set) var repos: [LocalRepo] = []
     @Published private(set) var ports: [Port] = []
+    /// Every repo in your code folders, changed or not.
+    private(set) var paths: [String] = []
     private var loading = false
 
     func refresh() async {
         guard !loading else { return }
         loading = true
         defer { loading = false }
-        async let listening = Shell.run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fcn"])
         let folders = Prefs.shared.folders
         let paths = await Task.detached(priority: .utility) { Self.find(in: folders) }.value
+        self.paths = paths
         let found = await withTaskGroup(of: LocalRepo?.self) { group in
             // ponytail: capped at 60 repos, raise it if someone keeps more under one folder.
             var waiting = paths.prefix(60).makeIterator()
@@ -90,7 +94,20 @@ final class LocalStore: ObservableObject {
             return all
         }
         repos = found.filter(\.needsWork).sorted { ($1.conflicts, $1.ahead, $0.name) < ($0.conflicts, $0.ahead, $1.name) }
-        ports = Port.grouped(Port.parse((try? await listening) ?? ""))
+    }
+
+    func refreshPorts() async {
+        guard let text = try? await Shell.run("/usr/sbin/lsof", ["-nP", "-iTCP", "-sTCP:LISTEN", "-Fpcn"]) else { return }
+        ports = Port.grouped(Port.parse(text))
+    }
+
+    /// Asks the program to quit, the way Control-C does, once it's clear the same one still has the port.
+    func stop(_ port: Port) async {
+        guard let pid = port.pid, pid > 1 else { return }
+        let owner = try? await Shell.run("/usr/sbin/lsof", ["-nP", "-a", "-p", "\(pid)", "-iTCP:\(port.number)", "-sTCP:LISTEN", "-t"])
+        if owner?.trimmingCharacters(in: .whitespacesAndNewlines) == "\(pid)" { kill(pid, SIGTERM) } else { NSSound.beep() }
+        try? await Task.sleep(for: .seconds(1))
+        await refreshPorts()
     }
 
     /// The folder itself, its children and their children.

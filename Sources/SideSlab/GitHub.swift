@@ -9,7 +9,7 @@ enum Net {
     }()
 }
 
-/// Read-only client for GitHub's hosted MCP server.
+/// Client for GitHub's hosted MCP server. Read-only unless a call asks to write.
 struct GitHubMCP {
     enum Problem: Error { case refused, failed }
 
@@ -19,13 +19,13 @@ struct GitHubMCP {
         try JSONDecoder().decode(T.self, from: Data(await text(tool, arguments).utf8))
     }
 
-    func text(_ tool: String, _ arguments: [String: Any]) async throws -> String {
+    func text(_ tool: String, _ arguments: [String: Any], writes: Bool = false) async throws -> String {
         var request = URLRequest(url: URL(string: "https://api.githubcopilot.com/mcp/")!, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
-        request.setValue("true", forHTTPHeaderField: "X-MCP-Readonly")
+        if !writes { request.setValue("true", forHTTPHeaderField: "X-MCP-Readonly") }
         request.setValue("actions,repos,pull_requests,issues", forHTTPHeaderField: "X-MCP-Toolsets")
         request.httpBody = try JSONSerialization.data(withJSONObject: [
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
@@ -68,13 +68,29 @@ struct GitHubMCP {
 struct Run: Decodable, Identifiable, Equatable {
     enum Outcome { case passed, failed, running, skipped }
 
+    struct Actor: Decodable, Equatable { var login: String }
+
     var id: Int
     var status: String?
     var conclusion: String?
     var display_title: String?
     var html_url: String?
+    var name: String?
+    var event: String?
+    var head_branch: String?
+    var head_sha: String?
+    var run_attempt: Int?
+    var run_started_at: String?
+    var updated_at: String?
+    var actor: Actor?
 
-    var outcome: Outcome {
+    var outcome: Outcome { Self.outcome(status, conclusion) }
+    var duration: TimeInterval? {
+        guard let start = run_started_at?.date, let end = updated_at?.date else { return nil }
+        return end.timeIntervalSince(start)
+    }
+
+    static func outcome(_ status: String?, _ conclusion: String?) -> Outcome {
         guard status == "completed" else { return .running }
         switch conclusion {
         case "success": return .passed
@@ -225,7 +241,18 @@ final class GitHubStore: ObservableObject {
     @Published private(set) var log: (title: String, text: String)?
 
     private var token: (account: String, value: String)?
-    private var alerted: Set<Int>?
+    /// Your newest push from the last day.
+    @Published private(set) var latest: Push?
+    /// The push you clicked.
+    @Published private(set) var opened: Push?
+    @Published private(set) var notice: String?
+    /// Jobs only load while someone is looking.
+    var isVisible = false
+
+    private var known: [String: Run.Outcome]?
+    private var jobs: [String: [CIJob]] = [:]
+    private var names: (list: [String], read: Date)?
+    private var buildsRefreshed = Date.distantPast
     private var pullStatus: [Int: PullRequest.Status]?
     private var details: [Int: PullRequest.Details] = [:]
     private var refreshed = Date.distantPast
@@ -234,6 +261,10 @@ final class GitHubStore: ObservableObject {
     // GitHub leaves the list out when it's empty.
     struct Page<T: Decodable>: Decodable { var items: [T]? }
     private struct RunPage: Decodable { var workflow_runs: [Run]? }
+    private struct JobPage: Decodable {
+        struct Jobs: Decodable { var jobs: [CIJob]? }
+        var jobs: Jobs
+    }
     private struct Repo: Decodable { var full_name: String }
 
     /// Builds, pull requests and news load on their own, so one failing never hides the others.
@@ -241,6 +272,7 @@ final class GitHubStore: ObservableObject {
         guard !loading, Date.now.timeIntervalSince(refreshed) > age else { return }
         loading = true
         defer { loading = false; refreshed = .now }
+        if age == 0 { names = nil }
         let github: GitHubMCP
         do { github = try await client() } catch {
             needsSetup = true
@@ -260,12 +292,24 @@ final class GitHubStore: ObservableObject {
         }
     }
 
+    var isRunning: Bool { repos?.contains { $0.runs.contains { $0.outcome == .running } } == true }
+
+    /// Between full refreshes, so a push shows up quickly.
+    func refreshBuilds(olderThan age: TimeInterval) async {
+        guard !loading, repos != nil, Date.now.timeIntervalSince(buildsRefreshed) > age, let github = try? await client(), !loading else { return }
+        loading = true
+        defer { loading = false }
+        _ = await attempt { try await self.loadBuilds(github) }
+    }
+
     private func attempt(_ work: @MainActor () async throws -> Void) async -> Error? {
         do { try await work(); return nil } catch { return error }
     }
 
     private func loadBuilds(_ github: GitHubMCP) async throws {
-        let names = try await watched(github), me = token?.account ?? ""
+        defer { buildsRefreshed = .now }
+        if names.map({ Date.now.timeIntervalSince($0.read) > 600 }) ?? true { names = (try await watched(github), .now) }
+        let names = names?.list ?? [], me = token?.account ?? ""
         let found = await withTaskGroup(of: (String, RepoRuns?, Bool).self) { group in
             for name in names {
                 group.addTask {
@@ -282,6 +326,66 @@ final class GitHubStore: ObservableObject {
             found[name]?.worked == true ? found[name]?.runs : repos?.first { $0.name == name }
         }
         alert()
+        latest = (repos ?? []).flatMap(\.pushes).filter {
+            ["push", "pull_request"].contains($0.runs[0].event) && $0.isMine(me) && ($0.started ?? .distantPast) > .now.addingTimeInterval(-86400)
+        }.max { ($0.started ?? .distantPast) < ($1.started ?? .distantPast) }.map(withJobs)
+        if let opened { self.opened = withJobs(find(opened) ?? opened) }
+        if isVisible { await loadJobs() }
+    }
+
+    // MARK: Pushes
+
+    private func find(_ push: Push) -> Push? { repos?.first { $0.name == push.repo }?.pushes.first { $0.id == push.id } }
+    private func key(_ run: Run) -> String { "\(run.id) \(run.run_attempt ?? 1)" }
+
+    private func withJobs(_ push: Push) -> Push {
+        var push = push
+        push.jobs = push.runs.flatMap { jobs[key($0)] ?? [] }
+        return push
+    }
+
+    func usual(for push: Push) -> TimeInterval? { push.usual(in: repos?.first { $0.name == push.repo }?.runs ?? []) }
+
+    func open(_ push: Push?) {
+        notice = nil
+        opened = push.map(withJobs)
+        if push != nil { Task { await loadJobs() } }
+    }
+
+    /// Jobs of the pushes on show. Finished runs don't change, so those load once.
+    func loadJobs() async {
+        guard let github = try? await client() else { return }
+        let wanted = [latest, opened].compactMap { $0 }
+        var found = jobs.filter { entry in wanted.contains { $0.runs.contains { key($0) == entry.key } } }
+        for push in wanted {
+            let parts = push.repo.split(separator: "/").map(String.init)
+            guard parts.count == 2 else { continue }
+            for run in push.runs.prefix(6) where found[key(run)] == nil || found[key(run)]?.contains(where: { $0.outcome == .running }) == true {
+                if let page = try? await github.call("actions_list", [
+                    "method": "list_workflow_jobs", "owner": parts[0], "repo": parts[1], "resource_id": String(run.id), "perPage": 50,
+                ], as: JobPage.self) { found[key(run)] = page.jobs.jobs ?? [] }
+            }
+        }
+        jobs = found
+        latest = latest.map(withJobs)
+        opened = opened.map(withJobs)
+    }
+
+    /// Runs again or cancels. Only ever called from a button.
+    func act(on push: Push, _ method: String, where outcome: Run.Outcome) async {
+        let parts = push.repo.split(separator: "/").map(String.init)
+        guard parts.count == 2 else { return }
+        notice = "Asking GitHub…"
+        do {
+            for run in push.runs where run.outcome == outcome {
+                _ = try await client().text("actions_run_trigger", ["method": method, "owner": parts[0], "repo": parts[1], "run_id": run.id], writes: true)
+            }
+            notice = method == "cancel_workflow_run" ? "Cancelling" : "Starting again"
+            // GitHub takes a moment to show the change.
+            try? await Task.sleep(for: .seconds(4))
+            await refreshBuilds(olderThan: 0)
+            notice = nil
+        } catch { notice = "GitHub didn't allow that. You may need write access." }
     }
 
     private func loadPulls(_ github: GitHubMCP) async throws {
@@ -338,7 +442,11 @@ final class GitHubStore: ObservableObject {
     func forget() {
         token = nil
         refreshed = .distantPast
-        alerted = nil
+        known = nil
+        latest = nil
+        opened = nil
+        jobs = [:]
+        names = nil
         pullStatus = nil
         details = [:]
         repos = nil
@@ -359,18 +467,19 @@ final class GitHubStore: ObservableObject {
         choices = Self.mixed((page.items ?? []).map(\.full_name), shared, limit: 100)
     }
 
-    func showLog(_ repo: RepoRuns, _ run: Run) async {
-        log = (repo.short, "Loading…")
-        let parts = repo.name.split(separator: "/").map(String.init)
+    func showLog(_ repo: String, _ run: Run) async {
+        let parts = repo.split(separator: "/").map(String.init)
+        guard parts.count == 2 else { return }
+        log = (parts[1], "Loading…")
         do {
             let text = try await client().text("get_job_logs", [
                 "owner": parts[0], "repo": parts[1], "run_id": run.id,
                 "failed_only": true, "return_content": true, "tail_lines": 80,
             ])
             guard log != nil else { return }
-            log = (repo.short, Self.logText(text))
+            log = (parts[1], Self.logText(text))
         } catch {
-            log = (repo.short, "Couldn't load the log. Open the run on GitHub instead.")
+            log = (parts[1], "Couldn't load the log. Open the run on GitHub instead.")
         }
     }
 
@@ -462,21 +571,27 @@ final class GitHubStore: ObservableObject {
     private nonisolated static func runs(_ github: GitHubMCP, _ name: String, me: String) async throws -> RepoRuns? {
         let parts = name.split(separator: "/").map(String.init)
         guard parts.count == 2 else { return nil }
-        var query: [String: Any] = ["method": "list_workflow_runs", "owner": parts[0], "repo": parts[1], "perPage": 5]
+        var query: [String: Any] = ["method": "list_workflow_runs", "owner": parts[0], "repo": parts[1], "perPage": 10]
         // In someone else's repo, only your own runs matter.
         if parts[0].lowercased() != me.lowercased() { query["workflow_runs_filter"] = ["actor": me] }
         let page = try await github.call("actions_list", query, as: RunPage.self)
         guard let runs = page.workflow_runs, !runs.isEmpty else { return nil }
-        return RepoRuns(name: name, runs: Array(runs.prefix(5)))
+        return RepoRuns(name: name, runs: runs)
     }
 
     private func alert() {
-        let failed = (repos ?? []).compactMap { repo in repo.runs.first.flatMap { $0.outcome == .failed ? (repo, $0) : nil } }
-        if let alerted, Prefs.shared.alertBuilds {
-            for (repo, run) in failed where !alerted.contains(run.id) {
-                Notifier.post("\(repo.short) failed", run.display_title ?? "Build failed", link: run.html_url)
+        let pushes = (repos ?? []).flatMap(\.pushes), prefs = Prefs.shared, me = token?.account ?? ""
+        // The first look only learns what's already there.
+        if let known {
+            for push in Push.finished(pushes, known: known, since: buildsRefreshed.addingTimeInterval(-120)) {
+                if push.outcome == .failed, prefs.alertBuilds {
+                    Notifier.post("\(push.short) failed", push.title, link: push.runs.first { $0.outcome == .failed }?.html_url)
+                } else if push.outcome == .passed, prefs.alertPassed, push.isMine(me) {
+                    let time = (push.ended ?? .now).timeIntervalSince(push.started ?? .now).short
+                    Notifier.post("\(push.short) passed in \(time)", push.title, link: push.runs[0].html_url)
+                }
             }
         }
-        alerted = (alerted ?? []).union(failed.map(\.1.id))
+        known = Dictionary(pushes.map { ($0.id, $0.outcome) }, uniquingKeysWith: { a, _ in a })
     }
 }

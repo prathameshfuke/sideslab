@@ -38,9 +38,15 @@ final class Drawer: NSObject, ObservableObject {
     @Published private(set) var topInset: CGFloat = 0
     /// False when another app owns the chosen shortcut.
     @Published private(set) var shortcutWorks = true
+    @Published private(set) var findShortcutWorks = true
 
     /// Called when the notch opens, closes or changes tab.
     var onChange: ((_ isOpen: Bool, _ tab: Tab) -> Void)?
+    /// Files dropped on the screen edge itself.
+    var onDrop: ([URL]) -> Bool = { _ in false }
+    /// Arrows and Return while searching.
+    var onFind: (FindKey) -> Void = { _ in }
+    enum FindKey { case up, down, run, other }
     var isOpen: Bool { open.target == 1 }
 
     private var progress: CGFloat { pose.progress }
@@ -60,6 +66,10 @@ final class Drawer: NSObject, ObservableObject {
     private var peeking = false
     private var monitors: [Any] = []
     private var toggleKey: HotKey?
+    private var findKey: HotKey?
+    private var windowKeys: [HotKey] = []
+    /// Runs once the notch is gone and the app underneath has the keyboard back.
+    private var afterClose: (() -> Void)?
     private var escapeKey: HotKey?
 
     private enum Gesture { case none, undecided(CGFloat, CGFloat), tracking, rejected }
@@ -137,7 +147,19 @@ final class Drawer: NSObject, ObservableObject {
         settle(0)
     }
 
+    func close(then action: @escaping () -> Void) {
+        guard isOpen || progress > 0 else { return action() }
+        afterClose = action
+        close()
+    }
+
     func toggle() { isOpen ? close() : show(focus: true) }
+
+    private func toggleFind() {
+        if isOpen, tab == .find { return close() }
+        select(.find)
+        show(focus: true)
+    }
 
     func select(_ tab: Tab) {
         guard tab != self.tab else { return }
@@ -145,9 +167,11 @@ final class Drawer: NSObject, ObservableObject {
         withAnimation(Self.reduceMotion ? .easeOut(duration: 0.15) : .spring(duration: 0.42, bounce: 0.2)) {
             self.tab = tab
         }
-        prefs.lastTab = tab
+        // Not Find, which would take the keyboard as the app launches.
+        if tab != .find { prefs.lastTab = tab }
         tall.target = tab.height
         animate()
+        if isOpen, tab == .find { panel.makeKeyAndOrderFront(nil) }
         onChange?(isOpen, tab)
     }
 
@@ -160,17 +184,25 @@ final class Drawer: NSObject, ObservableObject {
 
     func applyShortcut() {
         // Release the old one first, or re-registering the same keys fails.
-        toggleKey = nil
-        guard prefs.shortcut != .none else { shortcutWorks = true; return }
-        toggleKey = HotKey(prefs.shortcut) { [weak self] in self?.toggle() }
-        shortcutWorks = toggleKey != nil
+        pauseShortcut()
+        if prefs.shortcut != .none { toggleKey = HotKey(prefs.shortcut) { [weak self] in self?.toggle() } }
+        shortcutWorks = toggleKey != nil || prefs.shortcut == .none
+        let finds = prefs.findShortcut != .none && !prefs.isHidden(.find)
+        if finds { findKey = HotKey(prefs.findShortcut) { [weak self] in self?.toggleFind() } }
+        findShortcutWorks = findKey != nil || !finds
+        if prefs.windowKeys { windowKeys = Place.keys.compactMap { shortcut, place in HotKey(shortcut) { Desk.move(place) } } }
     }
 
     /// Lets the recorder see the current shortcut instead of triggering it.
-    func pauseShortcut() { toggleKey = nil }
+    func pauseShortcut() {
+        toggleKey = nil
+        findKey = nil
+        windowKeys = []
+    }
 
     func applyTabs() {
         if !prefs.tabs.contains(tab), let first = prefs.tabs.first { select(first) }
+        applyShortcut()
     }
 
     // MARK: Layout
@@ -191,6 +223,15 @@ final class Drawer: NSObject, ObservableObject {
             let strip = EdgePanel()
             // Setting this explicitly makes a fully clear window receive events.
             strip.ignoresMouseEvents = false
+            let edge = EdgeView(frame: .zero)
+            edge.onDrag = { [weak self] in
+                guard let self, !self.prefs.isHidden(.shelf) else { return false }
+                self.select(.shelf)
+                self.show()
+                return true
+            }
+            edge.onDrop = { [weak self] in self?.onDrop($0) ?? false }
+            strip.contentView = edge
             strip.setFrame(Self.stripFrame(side, screen.frame), display: false)
             strip.orderFrontRegardless()
             return strip
@@ -233,11 +274,13 @@ final class Drawer: NSObject, ObservableObject {
         let changed = open.target != target
         open.target = target
         wide.target = target
+        if target == 1 { afterClose = nil }
         let style = prefs.motion
         style.tune(open: &open, wide: &wide, closing: target == 0)
         tall.tune(stiffness: style.stiffness, ratio: max(0.7, style.dampingRatio))
         escapeKey = target == 1 ? (escapeKey ?? HotKey.escape { [weak self] in self?.close() }) : nil
         animate()
+        if changed, target == 1, tab == .find { panel.makeKeyAndOrderFront(nil) }
         if changed { onChange?(target == 1, tab) }
     }
 
@@ -295,6 +338,13 @@ final class Drawer: NSObject, ObservableObject {
         link = nil
         guard !isTracking, open.target == 0 else { return }
         panel.orderOut(nil)
+        if let action = afterClose {
+            afterClose = nil
+            Task {
+                try? await Task.sleep(for: .milliseconds(50))
+                action()
+            }
+        }
         if let side = nextSide {
             nextSide = nil
             self.side = side
@@ -307,9 +357,24 @@ final class Drawer: NSObject, ObservableObject {
 
     /// Number keys and arrows change tabs, unless someone is typing in the notch.
     private func handleKey(_ event: NSEvent) -> Bool {
-        guard event.window === panel, !(panel.firstResponder is NSTextView),
-              event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
-        let tabs = prefs.tabs
+        guard event.window === panel else { return false }
+        let tabs = prefs.tabs, typing = panel.firstResponder as? NSTextView
+        // Command and a number works everywhere, even while typing.
+        if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
+           let n = Int(event.charactersIgnoringModifiers ?? ""), tabs.indices.contains(n - 1) {
+            select(tabs[n - 1])
+            return true
+        }
+        // Return and arrows belong to the input method while it's composing a character.
+        if tab == .find, typing?.hasMarkedText() != true {
+            switch event.keyCode {
+            case 126: onFind(.up); return true
+            case 125: onFind(.down); return true
+            case 36, 76: onFind(event.modifierFlags.contains(.command) ? .other : .run); return true
+            default: break
+            }
+        }
+        guard typing == nil, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
         if let n = Int(event.charactersIgnoringModifiers ?? ""), tabs.indices.contains(n - 1) {
             select(tabs[n - 1])
             return true

@@ -11,7 +11,7 @@
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>14.0</string>
 	<key>LSUIElement</key><true/>
-	<key>NSAppleEventsUsageDescription</key><string>SideSlab shows the current song and lets you play, pause and skip.</string>
+	<key>NSAppleEventsUsageDescription</key><string>SideSlab controls your music, and switches dark mode or empties the Trash when you ask it to.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key><string>SideSlab shows your next meeting. It never changes your calendar.</string>
 	<key>NSHighResolutionCapable</key><true/>
 </dict>

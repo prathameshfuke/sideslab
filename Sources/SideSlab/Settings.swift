@@ -9,6 +9,7 @@ struct SettingsView: View {
             GeneralSettings(model: model).tabItem { Label("General", systemImage: "gearshape") }
             TabSettings(model: model).tabItem { Label("Tabs", systemImage: "square.grid.2x2") }
             ClaudeSettings(store: model.claude, approvals: model.approvals).tabItem { Label("Claude", systemImage: "gauge.with.dots.needle.50percent") }
+            FindSettings(model: model).tabItem { Label("Find", systemImage: "magnifyingglass") }
             GitHubSettings(model: model, store: model.github).tabItem { Label("GitHub", systemImage: "arrow.triangle.branch") }
             AlertSettings().tabItem { Label("Alerts", systemImage: "bell") }
         }
@@ -26,7 +27,7 @@ private struct GeneralSettings: View {
     var body: some View {
         Form {
             Section("Open SideSlab") {
-                if let drawer = model.drawer { ShortcutRow(drawer: drawer) }
+                if let drawer = model.drawer { ShortcutRow(drawer: drawer, title: "Keyboard shortcut", shortcut: $prefs.shortcut, standard: .standard, works: \.shortcutWorks) }
                 Picker("Screen side", selection: $prefs.side) {
                     ForEach(Side.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
                 }
@@ -66,25 +67,28 @@ private struct GeneralSettings: View {
 
 private struct ShortcutRow: View {
     @ObservedObject var drawer: Drawer
-    @ObservedObject private var prefs = Prefs.shared
+    let title: String
+    @Binding var shortcut: Shortcut
+    let standard: Shortcut
+    let works: KeyPath<Drawer, Bool>
     @State private var monitor: Any?
     @State private var hint: String?
 
     var body: some View {
         LabeledContent {
             HStack {
-                Button(monitor == nil ? prefs.shortcut.display : "Type a shortcut…") { monitor == nil ? record() : stop() }
+                Button(monitor == nil ? shortcut.display : "Type a shortcut…") { monitor == nil ? record() : stop() }
                     .frame(minWidth: 120)
-                    .accessibilityLabel("Keyboard shortcut, \(prefs.shortcut.display)")
-                if prefs.shortcut != .none, monitor == nil {
+                    .accessibilityLabel("\(title), \(shortcut.display)")
+                if shortcut != .none, monitor == nil {
                     Button { save(.none) } label: { Image(systemName: "xmark.circle.fill") }
                         .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Remove shortcut")
                 }
-                if prefs.shortcut != .standard, monitor == nil { Button("Reset") { save(.standard) } }
+                if shortcut != standard, monitor == nil { Button("Reset") { save(standard) } }
             }
         } label: {
-            Text("Keyboard shortcut")
-            if let hint { Text(hint) } else if !drawer.shortcutWorks {
+            Text(title)
+            if let hint { Text(hint) } else if !drawer[keyPath: works] {
                 Text("Another app is using this shortcut. Pick a different one.")
             }
         }
@@ -95,8 +99,8 @@ private struct ShortcutRow: View {
         hint = "Press Esc to cancel."
         drawer.pauseShortcut()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.keyCode == 53 { stop() } else if let shortcut = Shortcut(event: event) {
-                save(shortcut)
+            if event.keyCode == 53 { stop() } else if let typed = Shortcut(event: event) {
+                save(typed)
             } else {
                 hint = "Include Control, Option or Command."
             }
@@ -104,8 +108,8 @@ private struct ShortcutRow: View {
         }
     }
 
-    private func save(_ shortcut: Shortcut) {
-        prefs.shortcut = shortcut
+    private func save(_ new: Shortcut) {
+        shortcut = new
         stop()
         drawer.applyShortcut()
     }
@@ -143,6 +147,58 @@ private struct TabSettings: View {
                     .onChange(of: prefs.clipboardLimit) { model.clipboard.apply() }
             }
         }
+    }
+}
+
+private struct FindSettings: View {
+    let model: AppModel
+    @ObservedObject private var prefs = Prefs.shared
+    @State private var name = ""
+    @State private var text = ""
+    @State private var allowed = Desk.isAllowed
+
+    var body: some View {
+        Form {
+            Section {
+                if let drawer = model.drawer { ShortcutRow(drawer: drawer, title: "Open Find", shortcut: $prefs.findShortcut, standard: .find, works: \.findShortcutWorks) }
+                Toggle(isOn: $prefs.windowKeys) {
+                    Text("Move windows with ⌃⌥ and the arrow keys")
+                    Text("Add Return to fill the screen.")
+                }
+                .onChange(of: prefs.windowKeys) { _, on in
+                    model.drawer?.applyShortcut()
+                    if on, !Desk.isAllowed { Desk.ask() }
+                }
+                LabeledContent {
+                    if allowed { Text("Allowed") } else { Button("Allow…") { Desk.ask() } }
+                } label: {
+                    Text("Accessibility access")
+                    Text("Needed to move windows and paste for you. Without it, text is only copied.")
+                }
+            }
+            Section {
+                ForEach(prefs.saved) { item in
+                    LabeledContent {
+                        Button("Remove") { prefs.saved.removeAll { $0.id == item.id } }
+                    } label: {
+                        Text(item.name)
+                        Text(item.text).lineLimit(1)
+                    }
+                }
+                TextField("Name", text: $name)
+                TextField("Link or text", text: $text, axis: .vertical).lineLimit(1...4)
+                Button("Add") {
+                    prefs.saved.append(Saved(name: name.trimmingCharacters(in: .whitespaces), text: text))
+                    name = ""
+                    text = ""
+                }
+                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || text.isEmpty)
+            } header: { Text("Links and snippets") } footer: {
+                Text("Put {query} in a link to search with it. Snippets can use {date}, {time} and {clipboard}. They're saved as plain text, so don't keep passwords here.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in allowed = Desk.isAllowed }
     }
 }
 
@@ -282,12 +338,14 @@ private struct AlertSettings: View {
         Form {
             Section("Notify me when") {
                 Toggle("A build fails", isOn: $prefs.alertBuilds)
+                Toggle("My push passes its checks", isOn: $prefs.alertPassed)
                 Toggle(isOn: $prefs.alertPulls) {
                     Text("A pull request changes")
                     Text("Merge conflicts, review requests, changes requested, approved and ready to merge.")
                 }
                 Toggle("An agent needs me", isOn: $prefs.alertAgents)
                 Toggle("An agent finishes after a minute or more", isOn: $prefs.alertFinished)
+                Toggle("Less than 10 GB of disk space is left", isOn: $prefs.alertDisk)
                 Toggle("A focus session or break ends", isOn: $prefs.alertTimer)
             }
             Section("Slide out when") {
@@ -309,7 +367,7 @@ private struct AlertSettings: View {
                 Text("Alerts go to Notification Center without a sound, and SideSlab slides out afterwards if something still needs you.").foregroundStyle(.secondary)
             }
             Section {
-                Text("Builds and pull requests are checked every 2 minutes. Agents are checked every few seconds.").foregroundStyle(.secondary)
+                Text("Builds are checked every minute, faster while one is running. Pull requests are checked every 2 minutes. Agents are checked every few seconds.").foregroundStyle(.secondary)
             }
         }
     }

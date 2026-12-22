@@ -267,6 +267,70 @@ final class DataTests: XCTestCase {
         XCTAssertFalse(Quiet.covers(CGRect(x: 0, y: 0, width: 735, height: 956), screen, below: 32))
     }
 
+    // MARK: Pushes
+
+    private func run(_ id: Int, _ sha: String, _ name: String, _ status: String, _ conclusion: String?, seconds: Int = 60) -> Run {
+        Run(id: id, status: status, conclusion: conclusion, name: name, head_sha: sha,
+            run_started_at: "2026-12-22T10:00:00Z", updated_at: "2026-12-22T10:\(String(format: "%02d", seconds / 60)):\(String(format: "%02d", seconds % 60))Z")
+    }
+
+    func testRunsForOneCommitBecomeOnePush() {
+        let repo = RepoRuns(name: "a/b", runs: [
+            run(5, "new", "Build", "in_progress", nil), run(4, "new", "Lint", "completed", "failure"),
+            run(3, "old", "Build", "completed", "success", seconds: 90), run(2, "older", "Build", "completed", "success", seconds: 200),
+            run(1, "older", "Lint", "completed", "success", seconds: 10),
+        ])
+        XCTAssertEqual(repo.pushes.map { $0.runs.map(\.id) }, [[5, 4], [3], [2, 1]])
+        XCTAssertEqual(repo.pushes.map(\.outcome), [.running, .passed, .passed])
+        XCTAssertEqual(repo.pushes[0].usual(in: repo.runs), 200, "the slowest workflow decides")
+        XCTAssertNil(repo.pushes[0].usual(in: repo.pushes[0].runs))
+    }
+
+    func testAPushIsNewsOnceWhenItEnds() throws {
+        let running = RepoRuns(name: "a/b", runs: [run(1, "x", "Build", "in_progress", nil)]).pushes
+        let done = RepoRuns(name: "a/b", runs: [run(1, "x", "Build", "completed", "success")]).pushes
+        let before = try XCTUnwrap("2026-12-22T09:59:00Z".date), after = try XCTUnwrap("2026-12-22T11:00:00Z".date)
+        XCTAssertEqual(Push.finished(running, known: [:], since: before).count, 0)
+        XCTAssertEqual(Push.finished(done, known: [done[0].id: .running], since: before).count, 1)
+        XCTAssertEqual(Push.finished(done, known: [:], since: before).count, 1, "finished between two looks")
+        XCTAssertEqual(Push.finished(done, known: [done[0].id: .passed], since: before).count, 0)
+        XCTAssertEqual(Push.finished(done, known: [:], since: after).count, 0, "an old run in a newly followed repo")
+    }
+
+    func testJobsSayWhatMatters() throws {
+        let jobs = try JSONDecoder().decode([CIJob].self, from: Data("""
+        [{"id":1,"name":"a","status":"in_progress","steps":[{"name":"Set up","status":"completed","conclusion":"success"},{"name":"Compile","status":"in_progress"}]},
+         {"id":2,"name":"b","status":"completed","conclusion":"failure","steps":[{"name":"Test","status":"completed","conclusion":"failure"},{"name":"Clean","status":"completed","conclusion":"success"}]},
+         {"id":3,"name":"c","status":"completed","conclusion":"success","started_at":"2026-12-22T10:00:00Z","completed_at":"2026-12-22T10:01:05Z"},
+         {"id":4,"name":"d","status":"queued"}]
+        """.utf8))
+        XCTAssertEqual(jobs.map { $0.note(at: .now) }, ["Compile", "Test", "1m 5s", "Waiting"])
+    }
+
+    // MARK: Mac and shelf
+
+    func testHelpersCountTowardsTheirApp() {
+        let apps = BusyApp.parse(" 10.5  2000 Claude\n  4,5  1000 Claude Helper (Renderer)\n 12.0 500 node\njunk\n")
+        XCTAssertEqual(apps, [BusyApp(name: "Claude", cpu: 15, memory: 3000), BusyApp(name: "node", cpu: 12, memory: 500)])
+    }
+
+    func testBatteryIgnoresUnknownTimeAndMissingBattery() {
+        var now = Vitals()
+        now.readBattery(["CurrentCapacity": 51, "MaxCapacity": 100, "TimeRemaining": 65535, "PowerTelemetryData": ["SystemLoad": 19443]])
+        XCTAssertEqual(now.battery, 51)
+        XCTAssertNil(now.minutesLeft)
+        XCTAssertEqual(now.watts ?? 0, 19.443, accuracy: 0.001)
+        var desktop = Vitals()
+        desktop.readBattery(["BatteryInstalled": false, "CurrentCapacity": 0, "MaxCapacity": 0])
+        XCTAssertEqual(desktop, Vitals())
+    }
+
+    func testShelfKeepsNewestFirstWithoutRepeats() {
+        func file(_ name: String) -> URL { URL(fileURLWithPath: "/x/" + name) }
+        XCTAssertEqual(ShelfStore.adding([file("b"), file("c")], to: [file("a"), file("b")]), [file("b"), file("c"), file("a")])
+        XCTAssertEqual(ShelfStore.adding((0..<50).map { file("\($0)") }, to: []).count, 30)
+    }
+
     // MARK: Local
 
     func testGitStatus() {
@@ -278,7 +342,7 @@ final class DataTests: XCTestCase {
 
     func testPortsSkipSystemServicesAndRepeats() {
         let ports = Port.parse("p1\ncnode\nn*:3000\nn[::1]:3000\np2\ncControlCenter\nn*:5000\np3\ncpostgres\nn127.0.0.1:5432\np4\ncx\nn*:80\n")
-        XCTAssertEqual(ports, [Port(number: 3000, process: "node"), Port(number: 5432, process: "postgres")])
+        XCTAssertEqual(ports, [Port(number: 3000, process: "node", pid: 1), Port(number: 5432, process: "postgres", pid: 3)])
     }
 
     func testAProgramWithManyPortsTakesOneRow() {
@@ -313,5 +377,50 @@ final class DataTests: XCTestCase {
         }
         XCTAssertEqual(Shortcut.standard.display, "⌃⌥S")
         XCTAssertNil(Shortcut(rawValue: "junk"))
+    }
+
+    // MARK: Find
+
+    func testBetterMatchesComeFirst() {
+        func score(_ q: String, _ t: String) -> Double { Fuzzy.score(q, t) ?? -1 }
+        XCTAssertGreaterThan(score("saf", "Safari"), score("saf", "Open Safari"))
+        XCTAssertGreaterThan(score("code", "Visual Studio Code"), score("code", "Xcode"))
+        XCTAssertGreaterThan(score("vsc", "Visual Studio Code"), 0)
+        XCTAssertGreaterThan(score("cafe", "Café"), 100)
+        XCTAssertNil(Fuzzy.score("xyz", "Safari"))
+        XCTAssertNil(Fuzzy.score("safari browser", "Safari"))
+    }
+
+    func testCalculator() {
+        XCTAssertEqual(Calculator.answer("12*7"), "84")
+        XCTAssertEqual(Calculator.answer("2 + 3 * 4"), "14")
+        XCTAssertEqual(Calculator.answer("-2^2"), "-4")
+        XCTAssertEqual(Calculator.answer("(1,000 - 1) / 9"), "111")
+        XCTAssertEqual(Calculator.answer("15% of 80"), "12")
+        XCTAssertEqual(Calculator.answer("0.1+0.2"), "0.3")
+        XCTAssertEqual(Calculator.answer("10 km in m"), "10000 m")
+        XCTAssertEqual(Calculator.answer("212f to c"), "100 °C")
+        for text in ["", "42", "-5", "1/0", "2+", "(2+3", "10 km in kg", "covid-19", "safari", "2 3", "3-day trip"] {
+            XCTAssertNil(Calculator.answer(text), text)
+        }
+        XCTAssertNil(Calculator.answer(String(repeating: "(", count: 50_000) + "1+1"))
+    }
+
+    func testWhatYouTypeCannotChangeASavedLink() {
+        let link = Saved(name: "S", text: "https://example.com/?q={query}")
+        XCTAssertTrue(link.takesQuery)
+        XCTAssertEqual(link.link(for: "a b&x=1#/é")?.absoluteString, "https://example.com/?q=a%20b%26x%3D1%23%2F%C3%A9")
+        XCTAssertFalse(Saved(name: "S", text: "javascript:alert(1)").isLink)
+        XCTAssertFalse(Saved(name: "S", text: "https://example.com is my site").isLink)
+        XCTAssertEqual(Saved(name: "S", text: "> {clipboard}").filled(clipboard: "{date}"), "> {date}")
+    }
+
+    func testWindowPlaces() {
+        let screen = CGRect(x: 0, y: 25, width: 1440, height: 875), other = CGRect(x: 1440, y: 0, width: 800, height: 600)
+        let window = CGRect(x: 10, y: 40, width: 1000, height: 500)
+        XCTAssertEqual(Place.right.frame(window, in: screen, next: other), CGRect(x: 720, y: 25, width: 720, height: 875))
+        XCTAssertEqual(Place.center.frame(window, in: screen, next: other), CGRect(x: 220, y: 212, width: 1000, height: 501))
+        XCTAssertEqual(Place.nextScreen.frame(window, in: screen, next: other), CGRect(x: 1440, y: 50, width: 800, height: 500))
+        for place in Place.allCases { XCTAssertTrue(screen.union(other).insetBy(dx: -1, dy: -1).contains(place.frame(window, in: screen, next: other)), place.rawValue) }
     }
 }
