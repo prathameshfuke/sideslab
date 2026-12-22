@@ -24,7 +24,7 @@ enum MotionStyle: String, CaseIterable {
     func tune(open: inout Spring, wide: inout Spring, closing: Bool) {
         if closing {
             // This spring would swing past the edge, so it arrives with speed instead of creeping in. The drawer stops it there.
-            open.tune(stiffness: stiffness * 0.6, ratio: 0.78)
+            open.tune(stiffness: stiffness * 0.45, ratio: 0.62)
             wide.tune(stiffness: stiffness * 1.2, ratio: 1)
         } else {
             open.tune(stiffness: stiffness, ratio: dampingRatio)
