@@ -313,7 +313,10 @@ final class GitHubStore: ObservableObject {
         let found = await withTaskGroup(of: (String, RepoRuns?, Bool).self) { group in
             for name in names {
                 group.addTask {
-                    do { return (name, try await Self.runs(github, name, me: me), true) } catch { return (name, nil, false) }
+                    // Kept out of the tuple: building it from inside the `do` crashed optimised builds, with a garbled name.
+                    let runs: RepoRuns?
+                    do { runs = try await Self.runs(github, name, me: me) } catch { return (name, nil, false) }
+                    return (name, runs, true)
                 }
             }
             var all: [String: (runs: RepoRuns?, worked: Bool)] = [:]

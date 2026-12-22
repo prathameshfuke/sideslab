@@ -6,7 +6,7 @@
 
 <p align="center">
   A small black notch for your Mac that shows which Claude agents need you, which builds broke and what's next in your day.<br>
-  Swipe it out from the edge of the screen. The rest of the time, it's hidden.
+  It's also a launcher, clipboard history and window manager. Swipe it out from the edge of the screen, and it hides again when you're done.
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 
 ## What's inside
 
-<img src="docs/tabs.svg" alt="The GitHub, Day and Music tabs">
+<img src="docs/tabs.svg" alt="Six of the tabs: a live push, pull requests, your day, music, clipboard history and your Mac">
 
 **Claude**
 - 5-hour and weekly limits, for more than one account
@@ -63,6 +63,9 @@
 - Dev servers that are running, with a Stop button
 
 **Find**
+
+<img src="docs/find.svg" alt="Find, showing an app search, a currency sum and window moves">
+
 - Press <kbd>Control</kbd> <kbd>Option</kbd> <kbd>F</kbd> and type to open apps, files, settings, repos, pull requests, agents, shortcuts and scripts
 - Lists inside it: clipboard history, emoji and symbols, open windows, the current app's menus, file contents, your schedule, contacts, notes and running processes
 - Answers as you type: `15% of 80`, `10 km in miles`, `100 usd in inr`, `5pm london in tokyo`, `days until 31 mar`

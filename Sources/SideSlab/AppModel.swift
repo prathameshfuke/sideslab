@@ -55,12 +55,29 @@ final class AppModel {
         RunLoop.main.add(tick, forMode: .common)
         self.tick = tick
 
+        warmUp()
+
         // Open once at launch so it's obvious the app is running.
         drawer.show()
         if !UserDefaults.standard.bool(forKey: "welcomed") {
             UserDefaults.standard.set(true, forKey: "welcomed")
             openSettings()
         }
+    }
+
+    /// The first text field in an app makes macOS load a lot, which would freeze Find halfway through its first opening.
+    /// Drawing it once in a window nobody sees gets that over with at launch.
+    private func warmUp() {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 240), styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let page = NSHostingView(rootView: FindPage(store: find))
+        window.contentView = page
+        page.layoutSubtreeIfNeeded()
+        func field(in view: NSView) -> NSTextField? { view as? NSTextField ?? view.subviews.lazy.compactMap(field).first }
+        window.makeFirstResponder(field(in: page))
+        _ = NSTextInputContext.current
+        window.makeFirstResponder(nil)
+        window.contentView = nil
     }
 
     private func slideOut() {

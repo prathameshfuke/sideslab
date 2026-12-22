@@ -127,11 +127,15 @@ enum Desk {
         let here = screens.indices.max { shared(screens[$0]) < shared(screens[$1]) } ?? 0
         let next = screens[(here + (place == .previousScreen ? screens.count - 1 : 1)) % screens.count]
         let gap = place.tiles ? CGFloat(Prefs.shared.windowGap) : 0
+        // Some windows settle late or a few points off, which doesn't mean you moved them.
+        func close(_ a: CGRect, _ b: CGRect) -> Bool { max(abs(a.minX - b.minX), abs(a.minY - b.minY), abs(a.maxX - b.maxX), abs(a.maxY - b.maxY)) < 25 }
         var goal = place.frame(frame, in: screens[here].insetBy(dx: gap / 2, dy: gap / 2), next: next).insetBy(dx: gap / 2, dy: gap / 2)
         if place == .restore {
             guard let before, CFEqual(before.window, window) else { return NSSound.beep() }
             goal = before.frame
-        } else if before.map({ !CFEqual($0.window, window) || $0.after != frame }) ?? true { before = (window, frame, goal) }
+        } else if let last = before, CFEqual(last.window, window), close(frame, last.goal) || close(frame, last.after) {
+            before?.goal = goal
+        } else { before = (window, frame, goal, goal) }
         var origin = goal.origin, size = goal.size
         guard let position = AXValueCreate(.cgPoint, &origin), let extent = AXValueCreate(.cgSize, &size) else { return }
         // Size, place, size: a window near an edge refuses to grow until it has moved.
@@ -144,7 +148,7 @@ enum Desk {
     }
 
     /// Where the last window was before you started moving it.
-    private static var before: (window: AXUIElement, frame: CGRect, after: CGRect)?
+    private static var before: (window: AXUIElement, frame: CGRect, goal: CGRect, after: CGRect)?
 
     private static func focusedWindow() -> AXUIElement? {
         guard let app = NSWorkspace.shared.frontmostApplication, app != .current else { return nil }

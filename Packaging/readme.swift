@@ -8,6 +8,7 @@ struct Readme {
         let out = URL(fileURLWithPath: CommandLine.arguments[1])
         try hero().write(to: out.appendingPathComponent("hero.svg"), atomically: true, encoding: .utf8)
         try tabs().write(to: out.appendingPathComponent("tabs.svg"), atomically: true, encoding: .utf8)
+        try find().write(to: out.appendingPathComponent("find.svg"), atomically: true, encoding: .utf8)
     }
 
     // MARK: Graphics
@@ -65,16 +66,64 @@ struct Readme {
     }
 
     static func tabs() -> String {
-        let panels = [("Pull requests by status", github(), 1), ("Meeting, timer and notes", day(), 2), ("Spotify and Apple Music", music(), 3)]
-        return page(1200, 440, label: "The GitHub, Day and Music tabs", panels.enumerated().map { i, panel in
+        let panels = [("Follow your push live", push(), 1), ("Pull requests by status", pulls(), 1), ("Meeting, timer and notes", day(), 2),
+                      ("Spotify and Apple Music", music(), 3), ("Text, links, images and files", clipboard(), 4), ("Your Mac and dev servers", mac(), 6)]
+        return page(1200, 820, label: "Six tabs: a live push, pull requests, your day, music, clipboard history and your Mac", panels.enumerated().map { i, panel in
             """
-            <g transform="translate(\(32 + i * 392) 0) scale(1.1)">
-            <path transform="translate(-20 0)" d="\(outline(.top, progress: 1, spread: 1, length: 320, depth: 284, in: CGRect(x: 0, y: 0, width: 360, height: 300)))"/>
+            <g transform="translate(\(24 + (i % 3) * 392) \(28 + (i / 3) * 394)) scale(1.15)">
+            <rect width="320" height="284" rx="38"/>
             <g fill='#fff'>\(panel.1)\(bar(selected: panel.2, height: 284))</g>
-            <text x="160" y="334" text-anchor="middle" font-size="17" font-weight="600" fill='#111'>\(panel.0)</text>
+            <text x="160" y="314" text-anchor="middle" font-size="16" font-weight="600" fill='#111'>\(panel.0)</text>
             </g>
             """
         }.joined())
+    }
+
+    /// Types three searches in turn.
+    static func find() -> String {
+        typealias Row = (icon: String, title: String, detail: String)
+        let scenes: [(typed: String, rows: [Row])] = [
+            ("figma", [("app", "Figma", "App"), ("pull", "#128 Update Figma links", "Your review"), ("web", "Google: figma", "Web"), ("web", "Search GitHub: figma", "Web")]),
+            ("100 usd in eur", [("sum", "85.40 EUR", "Copy"), ("web", "Google: 100 usd in eur", "Web"), ("web", "Search GitHub: 100 usd in eur", "Web")]),
+            ("left", [("half", "Left half", "Window"), ("half", "Top left quarter", "Window"), ("half", "Bottom left quarter", "Window"), ("move", "Move window left", "Window")]),
+        ]
+        let marks = ["app": "M5 2h6a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3z", "pull": "M4 5.500v7M4 2.500a1.500 1.500 0 1 0 .01 0M4 12a1.500 1.500 0 1 0 .01 0M12 12a1.500 1.500 0 1 0 .01 0M12 12V6a2 2 0 0 0-2-2H8",
+                     "web": "M7 2.500a4.500 4.500 0 1 0 .01 0M10.500 10.500l3.500 3.500", "sum": "M3 6h10M3 10h10", "half": "M2 3h12v10H2zM3.500 4.500v7M5 4.500v7M6.500 4.500v7", "move": "M13 8H3M7 4L3 8l4 4"]
+        let cycle = 12.0, each = cycle / Double(scenes.count)
+        /// Shown from one moment to another, then hidden.
+        func during(_ from: Double, _ to: Double) -> String {
+            let a = number(from / cycle), b = number(to / cycle)
+            let (times, values) = from == 0 ? ("0;\(b)", "1;0") : to >= cycle ? ("0;\(a)", "0;1") : ("0;\(a);\(b)", "0;1;0")
+            return #"<animate attributeName="opacity" dur="\#(number(cycle))s" repeatCount="indefinite" calcMode="discrete" keyTimes="\#(times)" values="\#(values)"/>"#
+        }
+        var body = ""
+        for (n, scene) in scenes.enumerated() {
+            let begin = Double(n) * each, key = 0.09, typed = begin + 0.3 + Double(scene.typed.count) * key
+            for i in 0...scene.typed.count {
+                let from = i == 0 ? begin : begin + 0.3 + Double(i - 1) * key, to = i == scene.typed.count ? begin + each : begin + 0.3 + Double(i) * key
+                // The last search stays put where animation is switched off or not supported.
+                let still = n == 0 && i == scene.typed.count ? "1" : "0"
+                body += "<g opacity='\(still)'>\(during(from, to))"
+                    + (i == 0 ? text("Apps, files, commands, 12*7", 46, 36, 16, 400, "#808080") : "<text x='46' y='36' font-size='16'>\(scene.typed.prefix(i))<tspan fill='#fff' font-weight='300'>|</tspan></text>") + "</g>"
+            }
+            var rows = "<rect x='14' y='54' width='292' height='34' rx='10' fill='#fff'/>"
+            for (i, row) in scene.rows.enumerated() {
+                let y = 76.0 + Double(i) * 36, ink = i == 0 ? "#000" : "#fff"
+                rows += "<path transform='translate(25 \(number(y - 12)))' d='\(marks[row.icon] ?? "")' fill='none' stroke='\(ink)' stroke-width='1.500' stroke-linecap='round' stroke-linejoin='round'/>" + text(row.title, 50, y, 13, 500, ink)
+                    + "<text x='296' y='\(number(y))' font-size='11' text-anchor='end' fill='\(i == 0 ? "#555" : soft)'>\(row.detail)</text>"
+            }
+            body += "<g opacity='\(n == 0 ? 1 : 0)'>\(during(typed, begin + each))\(rows)</g>"
+        }
+        let keys = [("⌃⌥F", "Search from any app"), ("↩", "Open, paste or run it"), ("⌘K", "See everything else it can do"), ("esc", "Go back a step")]
+        return page(1200, 480, label: "Find, a search box for apps, files, sums, window moves and more", """
+        <g transform="translate(0 54) scale(1.31)"><path d="\(outline(.left, progress: 1, spread: 1, length: 284))"/>
+        <g fill='#fff'><g fill='none' stroke='\(soft)' stroke-width='1.8' stroke-linecap='round'><circle cx='27' cy='29' r='5.5'/><path d='M31 33.500l4 4'/></g>\(body)\(bar(selected: 7, height: 284))</g></g>
+        <text x="560" y="140" font-size="52" font-weight="700" letter-spacing="-1.5" fill='#000'>Find anything, fast</text>
+        \(keys.enumerated().map { i, key in
+            let y = 184 + i * 60
+            return "<rect x='560' y='\(y)' width='92' height='42' rx='12' fill='#000'/><text x='606' y='\(y + 28)' font-size='19' font-weight='600' text-anchor='middle' fill='#fff'>\(key.0)</text><text x='674' y='\(y + 29)' font-size='23' fill='#444'>\(key.1)</text>"
+        }.joined())
+        """)
     }
 
     // MARK: Tabs, in the app's own points
@@ -89,15 +138,58 @@ struct Readme {
         return s + text("Update the changelog", 20, 210, 13, 400, soft) + right("Idle", 210, 12, soft)
     }
 
-    static func github() -> String {
+    static func sections(_ selected: Int) -> String {
         var s = "", x = 20.0
-        for (name, width, on) in [("Builds", 48.0, false), ("PRs 3", 46, true), ("News 5", 54, false), ("Local 2", 54, false), ("Ports 1", 50, false)] {
-            s += text(name, x, 32, 12, 600, on ? "#fff" : "#808080")
-            x += width + 6
+        for (i, (name, width)) in [("Builds", 44.0), ("PRs", 28), ("News 5", 46), ("Local 2", 46)].enumerated() {
+            s += text(name, x, 32, 12, 600, i == selected ? "#fff" : "#808080")
+            x += width + 14
         }
-        s += text("Needs your review", 20, 60, 11, 600) + story(128, "Add retry to uploads", "api, 2h ago, 4 comments", 81)
-        s += text("Checks failing", 20, 124, 11, 600) + story(97, "Move cart to the new store", "shop, 5h ago", 145)
-        return s + text("Approved", 20, 188, 11, 600, soft) + story(91, "Smaller Docker image", "infra, 1d ago", 209)
+        return s
+    }
+
+    static func push() -> String {
+        var s = sections(0) + #"<rect x="20" y="46" width="280" height="94" rx="12" fill='#1f1f1f'/>"#
+        s += #"<circle cx="36" cy="64" r="4" fill="none" stroke='#fff' stroke-width="1.500"/>"# + text("Add retry to uploads", 48, 68, 13, 600) + at("1m 10s left", 290, 68, 11, soft)
+        s += ticks(0.62, y: 80, height: 7, from: 30, to: 290) + text("Integration tests", 30, 108, 11) + at("5 of 8 jobs done", 290, 108, 11, soft)
+        s += text("Step 4: Run the test suite", 30, 127, 11, 400, soft)
+        for (i, (name, runs)) in [("api", "ooox"), ("shop", "oxoo"), ("infra", "oooo")].enumerated() {
+            let y = 164.0 + Double(i) * 27
+            s += text(name, 20, y, 13)
+            for (n, run) in runs.enumerated() {
+                let x = 296 - Double(3 - n) * 15
+                s += run == "o" ? "<circle cx='\(number(x))' cy='\(number(y - 4))' r='3' fill='#808080'/>" : "<path d='M\(number(x - 3)) \(number(y - 7))l6 6m0-6l-6 6' stroke='#fff' stroke-width='2' stroke-linecap='round'/>"
+            }
+        }
+        return s
+    }
+
+    static func pulls() -> String {
+        var s = sections(1)
+        s += text("Merge conflicts", 20, 60, 11, 600) + story(97, "Move cart to the new store", "shop, 5h ago", 81)
+        s += text("Needs your review", 20, 124, 11, 600) + story(128, "Add retry to uploads", "api, 2h ago, +120 −30", 145)
+        return s + text("Ready to merge", 20, 188, 11, 600) + story(91, "Smaller Docker image", "infra, 1d ago", 209)
+    }
+
+    static func clipboard() -> String {
+        var s = ""
+        let rows = [("¶", "Thanks, merging this now", true), ("↗", "https://example.com/docs/retries", false), ("▣", "Image, 1280 × 720", false), ("#", "#1C1C1E", false), ("⎘", "invoice.pdf", false), ("@", "you@example.com", false)]
+        for (i, (icon, title, pinned)) in rows.enumerated() {
+            let y = 38.0 + Double(i) * 32
+            s += "<text x='28' y='\(number(y))' font-size='13' text-anchor='middle' fill='\(soft)'>\(icon)</text>" + text(title, 46, y, 13)
+            if pinned { s += at("Pinned", 300, y, 11, soft) }
+        }
+        return s
+    }
+
+    static func mac() -> String {
+        var s = ""
+        for (i, (name, value, share)) in [("CPU", "14%", 0.14), ("GPU", "8%", 0.08), ("Memory", "61%", 0.61), ("Chip", "46°C", 0.42), ("Battery", "82%", 0.82), ("Disk free", "212 GB", 0.45)].enumerated() {
+            let x = 20 + Double(i % 3) * 96, y = 30 + Double(i / 3) * 62
+            s += text(name, x, y, 11, 400, soft) + text(value, x, y + 20, 18, 600) + ticks(share, y: y + 28, height: 6, from: x, to: x + 86)
+        }
+        s += text("Dev servers", 20, 166, 11, 600, soft) + text("localhost:3000", 20, 189, 13) + text("node", 118, 189, 11, 400, soft)
+        s += #"<rect x="250" y="174" width="50" height="23" rx="11.5" fill='#2e2e2e'/>"# + text("Stop", 262, 190, 11, 600)
+        return s + text("localhost:5432", 20, 219, 13) + text("postgres", 118, 219, 11, 400, soft)
     }
 
     static func day() -> String {
@@ -140,8 +232,10 @@ struct Readme {
         #"<text x="\#(number(x))" y="\#(number(y))" font-size="\#(number(size))" font-weight="\#(weight)" fill="\#(color)">\#(s)</text>"#
     }
 
-    static func right(_ s: String, _ y: Double, _ size: Double, _ color: String = "#fff") -> String {
-        #"<text x="300" y="\#(number(y))" font-size="\#(number(size))" text-anchor="end" fill="\#(color)">\#(s)</text>"#
+    static func right(_ s: String, _ y: Double, _ size: Double, _ color: String = "#fff") -> String { at(s, 300, y, size, color) }
+
+    static func at(_ s: String, _ x: Double, _ y: Double, _ size: Double, _ color: String = "#fff") -> String {
+        #"<text x="\#(number(x))" y="\#(number(y))" font-size="\#(number(size))" text-anchor="end" fill="\#(color)">\#(s)</text>"#
     }
 
     static func story(_ n: Int, _ title: String, _ detail: String, _ y: Double) -> String {
@@ -156,16 +250,17 @@ struct Readme {
     }
 
     static func bar(selected: Int, height: Double) -> String {
-        let y = height - 46, step = 51.6
+        let y = height - 46, step = 32.9
         let icons = [
             "M2 12a6.500 6.500 0 1 1 12 0M8 9l3-4", "M4 5v6M4 9c6 0 8-1 8-4M4 3.500a1.500 1.500 0 1 0 .01 0M12 3.500a1.500 1.500 0 1 0 .01 0M4 11a1.500 1.500 0 1 0 .01 0",
             "M2 4h12v10H2zM2 7h12M5 2v3M11 2v3", "M6 12V3l7-1.500v9M4 10.500a2 2 0 1 0 .01 0M11 9a2 2 0 1 0 .01 0", "M4 3h8v11H4zM6 1.500h4v3H6z",
+            "M2 9l2-6h8l2 6v4H2zM2 9h4a2 2 0 0 0 4 0h4", "M3 4h10v7H3zM1 13h14", "M7 2.500a4.500 4.500 0 1 0 .01 0M10.500 10.500l3.500 3.500",
         ]
-        return #"<rect x="\#(number(12 + Double(selected) * step))" y="\#(y)" width="\#(step)" height="34" rx="17" fill='#2e2e2e'/>"#
+        return #"<circle cx="\#(number(28 + Double(selected) * step))" cy="\#(y + 17)" r="17" fill='#2e2e2e'/>"#
             + icons.enumerated().map { i, d in
-                #"<path transform="translate(\#(number(12 + (Double(i) + 0.5) * step - 8)) \#(y + 9))" d="\#(d)" fill="none" stroke="\#(i == selected ? "#fff" : soft)" stroke-width="1.600" stroke-linecap="round" stroke-linejoin="round"/>"#
+                #"<path transform="translate(\#(number(20 + Double(i) * step)) \#(y + 9))" d="\#(d)" fill="none" stroke="\#(i == selected ? "#fff" : soft)" stroke-width="1.500" stroke-linecap="round" stroke-linejoin="round"/>"#
             }.joined()
-            + #"<circle cx="289" cy="\#(y + 17)" r="5" fill="none" stroke="\#(soft)" stroke-width="3" stroke-dasharray="2.600 1.300"/>"#
+            + #"<circle cx="291" cy="\#(y + 17)" r="5" fill="none" stroke="\#(soft)" stroke-width="3" stroke-dasharray="2.600 1.300"/>"#
     }
 
     static func outline(_ side: Side, progress: CGFloat, spread: CGFloat, length: CGFloat, depth: CGFloat = 320,
