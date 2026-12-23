@@ -56,7 +56,7 @@ final class Drawer: NSObject, ObservableObject {
 
     private var progress: CGFloat { pose.progress }
     private let prefs = Prefs.shared
-    private let panel = EdgePanel()
+    private var panel = EdgePanel()
     /// Invisible slivers on the screen edges. They receive the opening swipe, so no permission is needed.
     private var strips: [EdgePanel] = []
     private var screen: NSScreen?
@@ -357,13 +357,26 @@ final class Drawer: NSObject, ObservableObject {
         link?.invalidate()
         link = nil
         guard !isTracking, open.target == 0 else { return }
-        panel.orderOut(nil)
+        if panel.isVisible { renewPanel() }
         if let side = nextSide {
             nextSide = nil
             self.side = side
             screensChanged()
             settle(1)
         }
+    }
+
+    /// Hides the notch and gets a new window ready for the next opening.
+    /// If any full-screen app closes while a window is hidden, macOS drops that window from every full-screen space
+    /// for good. A window that has never been shown joins them all when it opens.
+    private func renewPanel() {
+        let old = panel, content = old.contentView
+        old.orderOut(nil)
+        old.contentView = nil
+        panel = EdgePanel()
+        panel.setFrame(old.frame, display: false)
+        panel.contentView = content
+        old.close()
     }
 
     // MARK: Keyboard
