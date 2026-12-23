@@ -58,7 +58,9 @@ final class AppModel {
         warmUp()
 
         // Open once at launch so it's obvious the app is running.
-        drawer.show()
+        if CommandLine.arguments.contains(Updates.quietly) {
+            Notifier.post("SideSlab updated", "You now have version \(Updates.current).", link: Updates.page.absoluteString, quiet: true)
+        } else { drawer.show() }
         if !UserDefaults.standard.bool(forKey: "welcomed") {
             UserDefaults.standard.set(true, forKey: "welcomed")
             openSettings()
@@ -109,6 +111,14 @@ final class AppModel {
         }
     }
 
+    /// Whether a restart would go unnoticed: you're away, and nothing here is open, running or waiting.
+    private var isFree: Bool {
+        let any = CGEventType(rawValue: ~0)!
+        return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any) > 300
+            && drawer?.isOpen == false && approvals.waiting.isEmpty && !awake.isOn && timer.ends == nil && timer.paused == nil
+            && !Quiet.isMicInUse && !NSApp.windows.contains { $0.isVisible && $0.styleMask.contains(.titled) }
+    }
+
     private func poll() {
         beat += 1
         let prefs = Prefs.shared
@@ -131,6 +141,7 @@ final class AppModel {
         }
         if visible == .mac, beat % 2 == 0 { Task { await local.refreshPorts() } }
         if beat % 60 == 1 { mac.checkDisk() }
+        Updates.shared.tick { isFree }
         if visible == .github, beat % 3 == 0 { Task { await local.refresh() } }
         if visible == .music { Task { await music.refresh() } }
         if visible == .day, beat % 12 == 0 { calendar.refresh() }

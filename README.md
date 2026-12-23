@@ -84,6 +84,8 @@ It's a native app of a few megabytes that uses about 30 MB of memory.
 
 macOS asks because SideSlab isn't registered with Apple's paid developer program.
 
+After that, SideSlab updates itself. It looks for a new version once a day, checks that it's signed with the same key, and restarts when you've been away for 5 minutes. You can turn this off or update right away in **Settings > General**. Version 0.5.0 and older can't do this, so download the new version once.
+
 **Prefer Terminal?** This installs or updates SideSlab, and checks the download before opening it:
 
 ```bash

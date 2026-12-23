@@ -528,4 +528,25 @@ final class DataTests: XCTestCase {
         XCTAssertEqual(Mac.split("buy milk").0, "buy milk")
         XCTAssertNil(Mac.split("buy milk").1)
     }
+
+    // MARK: Updates
+
+    func testOnlyNewerVersionsAreUpdates() {
+        XCTAssertTrue(Updates.isNewer("0.10.0", than: "0.9.1"))
+        XCTAssertTrue(Updates.isNewer("0.5.1", than: "0.5"))
+        XCTAssertFalse(Updates.isNewer("0.5.0", than: "0.5.0"))
+        XCTAssertFalse(Updates.isNewer("0.4.9", than: "0.5.0"))
+    }
+
+    func testOnlyAppsWithTheRightSignatureAreTrusted() throws {
+        func rule(_ text: String) throws -> SecRequirement {
+            var made: SecRequirement?
+            XCTAssertEqual(SecRequirementCreateWithString(text as CFString, [], &made), errSecSuccess)
+            return try XCTUnwrap(made)
+        }
+        let app = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        XCTAssertTrue(Updates.isTrusted(app, try rule("identifier \"com.apple.calculator\" and anchor apple")))
+        XCTAssertFalse(Updates.isTrusted(app, try rule("identifier \"io.github.prathameshfuke.sideslab\"")))
+        XCTAssertFalse(Updates.isTrusted(URL(fileURLWithPath: "/nowhere.app"), try rule("anchor apple")))
+    }
 }

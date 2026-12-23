@@ -22,7 +22,7 @@ private struct GeneralSettings: View {
     let model: AppModel
     @ObservedObject private var prefs = Prefs.shared
     @State private var opensAtLogin = SMAppService.mainApp.status == .enabled
-    @StateObject private var updates = Updates()
+    @ObservedObject private var updates = Updates.shared
 
     var body: some View {
         Form {
@@ -54,12 +54,33 @@ private struct GeneralSettings: View {
                             Notifier.explain("Couldn't change this", "Move SideSlab to your Applications folder, then try again.")
                         }
                     }
-                LabeledContent("Version \(Updates.current)") {
-                    if let link = updates.download { Button("Download update") { NSWorkspace.shared.open(link) } } else {
-                        Button(updates.message) { Task { await updates.check() } }
+                Button("Quit SideSlab") { NSApp.terminate(nil) }
+            }
+            Section("Updates") {
+                Toggle(isOn: $prefs.autoUpdate) {
+                    Text("Install updates automatically")
+                    Text("Waits until you've been away for 5 minutes, then restarts SideSlab. Only pinned clipboard items are kept.")
+                }
+                LabeledContent {
+                    switch updates.state {
+                    case .idle, .current: Button("Check for updates") { Task { await updates.check() } }
+                    case .checking, .installing: ProgressView().controlSize(.small)
+                    case .found: Button("Install and restart") { Task { await updates.install() } }
+                    case .failed:
+                        Button("Try again") { Task { await updates.check() } }
+                        Button("Download") { NSWorkspace.shared.open(Updates.page) }
+                    }
+                } label: {
+                    Text("Version \(Updates.current)")
+                    switch updates.state {
+                    case .idle: EmptyView()
+                    case .checking: Text("Checking…")
+                    case .current: Text("You're up to date.")
+                    case .installing: Text("Installing…")
+                    case .found(let version): Text("Version \(version) is available.")
+                    case .failed(let text): Text(text)
                     }
                 }
-                Button("Quit SideSlab") { NSApp.terminate(nil) }
             }
         }
     }
@@ -430,28 +451,6 @@ private struct AlertSettings: View {
             Section {
                 Text("Builds are checked every minute, faster while one is running. Pull requests are checked every 2 minutes. Agents are checked every few seconds.").foregroundStyle(.secondary)
             }
-        }
-    }
-}
-
-@MainActor
-private final class Updates: ObservableObject {
-    @Published var message = "Check for updates"
-    @Published var download: URL?
-
-    static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
-
-    func check() async {
-        struct Release: Decodable { var tag_name: String }
-        message = "Checking…"
-        let url = URL(string: "https://api.github.com/repos/prathameshfuke/sideslab/releases/latest")!
-        guard let (data, _) = try? await Net.session.data(from: url),
-              let release = try? JSONDecoder().decode(Release.self, from: data) else { message = "Couldn't check. Try again"; return }
-        let latest = release.tag_name.trimmingCharacters(in: .letters)
-        if latest.compare(Self.current, options: .numeric) == .orderedDescending {
-            download = URL(string: "https://github.com/prathameshfuke/sideslab/releases/latest/download/SideSlab.dmg")
-        } else {
-            message = "You're up to date"
         }
     }
 }

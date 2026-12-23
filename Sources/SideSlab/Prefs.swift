@@ -74,6 +74,10 @@ final class Prefs: ObservableObject {
     @AppStorage("quietOnCalls") var quietOnCalls = true
     @AppStorage("alertTimer") var alertTimer = true
 
+    @AppStorage("autoUpdate") var autoUpdate = true
+    @AppStorage("lastUpdateCheck") var lastUpdateCheck = 0.0
+    @AppStorage("announcedUpdate") var announcedUpdate = ""
+
     @AppStorage("focusMinutes") var focusMinutes = 25
     @AppStorage("breakMinutes") var breakMinutes = 5
     @AppStorage("note") var note = ""
