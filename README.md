@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/prathameshfuke/sideslab/releases/latest/download/SideSlab.dmg"><b>Download for Mac</b></a>
+  &nbsp;·&nbsp; <a href="https://sideslab.vercel.app">Website</a>
   &nbsp;·&nbsp; <a href="#install">Install</a>
   &nbsp;·&nbsp; <a href="#set-it-up">Set it up</a>
   &nbsp;·&nbsp; <a href="#if-something-isnt-working">Help</a>
