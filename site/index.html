@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SideSlab, a notch in the edge of your Mac</title>
+<meta name="description" content="A small black notch for your Mac that shows which Claude agents need you, which builds broke and what’s next in your day. Free and open source.">
+<meta name="theme-color" content="#fafafa">
+<meta property="og:title" content="SideSlab">
+<meta property="og:description" content="It lives in the edge of your Mac. One swipe shows your agents, your builds and your day.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://sideslab.vercel.app">
+<meta property="og:image" content="https://sideslab.vercel.app/og.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <a class="brand" href="#main"><img src="icon.png" width="34" height="34" alt="">SideSlab</a>
+  <a href="https://github.com/prathameshfuke/sideslab">GitHub</a>
+</header>
+
+<!-- The notch. Sizes inside are the app’s own points; the whole thing is scaled to the window. -->
+<aside class="notch" aria-label="SideSlab demo with sample data">
+  <svg class="shape" viewBox="0 0 320 284" aria-hidden="true"><path d="M0 -16Q0 0 16 0L282 0C308.6 0 320 11.4 320 38L320 246C320 272.6 308.6 284 282 284L16 284Q0 284 0 300Z"/></svg>
+  <div class="inside">
+    <section class="panel" id="p-claude" aria-label="Claude">
+      <div class="row base"><b class="big">42%</b><span class="s12 grow">of 5-hour limit</span><span class="s12 dim">Resets 6pm</span></div>
+      <i class="ticks t14" style="--v:42%"></i>
+      <div class="row s11"><span class="dim grow">you@example.com</span><span>Week 28%</span></div>
+      <div class="row gap" id="waiting"><div class="grow"><b class="s13">Fix the login test</b><div class="s11 dim">Wants to run a command</div></div><button class="pill" type="button" data-go="ask">Open</button></div>
+      <div class="row gap" id="allowed" hidden><span class="s13 grow">Fix the login test</span><span class="s12 dim">Working</span></div>
+      <div class="row gap"><span class="s13 grow">Refactor billing</span><span class="s12 dim">Working</span></div>
+      <div class="row gap dim"><span class="s13 grow">Update the changelog</span><span class="s12">Idle</span></div>
+    </section>
+
+    <section class="panel" id="p-ask" aria-label="Claude, a request to approve" hidden>
+      <b class="s15">Allow Bash?</b>
+      <div class="s12 dim">Fix the login test in shop</div>
+      <code class="ask">npm test -- login --retries 2</code>
+      <div class="row"><button class="pill quiet" type="button" data-go="claude">Answer in Claude</button><span class="grow"></span><button class="pill quiet" type="button" data-answer>Deny</button><button class="pill" type="button" data-answer>Allow</button></div>
+    </section>
+
+    <section class="panel" id="p-github" aria-label="GitHub builds" hidden>
+      <div class="row tabs"><b>Builds</b><span>PRs</span><span>News 5</span><span>Local 2</span></div>
+      <div class="card">
+        <div class="row"><b class="s13 grow"><span id="push-mark" aria-hidden="true">○</span> Add retry to uploads</b><span class="s11 dim num" id="push-left">1m 10s left</span></div>
+        <i class="ticks t7" id="push-bar" style="--v:62%"></i>
+        <div class="row s11"><span class="grow" id="push-step">Integration tests</span><span class="dim num" id="push-jobs">5 of 8 jobs done</span></div>
+      </div>
+      <div class="row gap s13"><span class="grow">api</span><span class="runs" role="img" aria-label="Third of the last four builds failed"><i></i><i></i><i class="x"></i><i></i></span></div>
+      <div class="row gap s13"><span class="grow">shop</span><span class="runs" role="img" aria-label="Second of the last four builds failed"><i></i><i class="x"></i><i></i><i></i></span></div>
+      <div class="row gap s13"><span class="grow">infra</span><span class="runs" role="img" aria-label="Last four builds passed"><i></i><i></i><i></i><i></i></span></div>
+    </section>
+
+    <section class="panel" id="p-prs" aria-label="GitHub pull requests" hidden>
+      <div class="row tabs"><span>Builds</span><b>PRs</b><span>News 5</span><span>Local 2</span></div>
+      <div class="pr"><b class="s11">Merge conflicts</b><div class="s13"><span class="dim">#97</span> <b>Move cart to the new store</b></div><div class="s11 dim">shop, 5h ago</div></div>
+      <div class="pr"><b class="s11">Needs your review</b><div class="s13"><span class="dim">#128</span> <b>Add retry to uploads</b></div><div class="s11 dim">api, 2h ago, +120 −30</div></div>
+      <div class="pr"><b class="s11">Ready to merge</b><div class="s13"><span class="dim">#91</span> <b>Smaller Docker image</b></div><div class="s11 dim">infra, 1d ago</div></div>
+    </section>
+
+    <section class="panel" id="p-day" aria-label="Day" hidden>
+      <div class="row"><div class="grow"><b class="s13">Design review</b><div class="s12 dim">2:30 PM, in 12m</div></div><span class="pill" aria-hidden="true">Join</span></div>
+      <div class="row base mt"><b class="big num" id="clock">18:24</b><span class="s13 dim grow">Focus</span><button class="pill" type="button" id="pause">Pause</button></div>
+      <i class="ticks t9" id="clock-bar" style="--v:27%"></i>
+      <label class="note"><span class="sr">Quick note</span><textarea rows="2" spellcheck="false">Ship the release notes
+before standup</textarea></label>
+    </section>
+
+    <section class="panel" id="p-music" aria-label="Music" hidden>
+      <div class="row top-align"><svg width="72" height="72" viewBox="0 0 72 72" aria-hidden="true"><rect width="72" height="72" rx="13" class="f-raised"/><circle cx="36" cy="36" r="23" class="f-on"/><circle cx="36" cy="36" r="8" class="f-raised"/></svg>
+        <div class="grow"><b class="s15">Night Build</b><div class="s13">The Pipelines</div><div class="s11 dim">Green on Main</div></div></div>
+      <div class="row s11 dim num mt"><span id="song-at">1:48</span><i class="ticks t9 grow" id="song-bar" style="--v:46%"></i><span>3:52</span></div>
+      <div class="row center mt"><button class="play" type="button" id="play" aria-label="Pause"><svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path class="is-pause" d="M6 3h4v18H6zM14 3h4v18h-4z"/><path class="is-play" d="M6 3l15 9-15 9z"/></svg></button></div>
+    </section>
+
+    <section class="panel" id="p-clipboard" aria-label="Clipboard" hidden>
+      <ul class="clips s13">
+        <li><i>¶</i><span class="grow">Thanks, merging this now</span><span class="s11 dim">Pinned</span></li>
+        <li><i>↗</i>https://example.com/docs/retries</li>
+        <li><i>▣</i>Image, 1280 × 720</li>
+        <li><i>#</i>#1C1C1E</li>
+        <li><i>⎘</i>invoice.pdf</li>
+        <li><i>@</i>you@example.com</li>
+      </ul>
+    </section>
+
+    <section class="panel" id="p-shelf" aria-label="Shelf" hidden>
+      <div class="row"><span class="s13 dim grow" id="shelf-count">4 files</span><span class="pill quiet" aria-hidden="true">AirDrop</span><button class="pill quiet" type="button" id="clear">Clear</button></div>
+      <ul class="files"><li><i>PDF</i>invoice.pdf</li><li><i>PNG</i>hero@2x.png</li><li><i>MD</i>notes.md</li><li><i>ZIP</i>build.zip</li></ul>
+      <p class="s12 dim" id="shelf-empty" hidden><b class="s13 on">Park files here</b><br>Drag files to the edge of the screen and drop them in. Drag them out again wherever you need them.</p>
+    </section>
+
+    <section class="panel" id="p-mac" aria-label="Mac" hidden>
+      <dl class="stats">
+        <div><dt>CPU</dt><dd>14%</dd><i class="ticks t6" style="--v:14%"></i></div>
+        <div><dt>GPU</dt><dd>8%</dd><i class="ticks t6" style="--v:8%"></i></div>
+        <div><dt>Memory</dt><dd>61%</dd><i class="ticks t6" style="--v:61%"></i></div>
+        <div><dt>Chip</dt><dd>46°C</dd><i class="ticks t6" style="--v:42%"></i></div>
+        <div><dt>Battery</dt><dd>82%</dd><i class="ticks t6" style="--v:82%"></i></div>
+        <div><dt>Disk free</dt><dd>212 GB</dd><i class="ticks t6" style="--v:45%"></i></div>
+      </dl>
+      <b class="s11 dim">Dev servers</b>
+      <div class="row server s13"><span class="grow">localhost:3000 <span class="s11 dim">node</span></span><button class="pill quiet small" type="button" data-stop aria-label="Stop localhost:3000">Stop</button></div>
+      <div class="row server s13"><span class="grow">localhost:5432 <span class="s11 dim">postgres</span></span><button class="pill quiet small" type="button" data-stop aria-label="Stop localhost:5432">Stop</button></div>
+    </section>
+
+    <section class="panel" id="p-find" aria-label="Find" hidden>
+      <label class="search"><svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true"><path d="M7 2.5a4.5 4.5 0 1 0 .01 0M10.5 10.500l3.500 3.500"/></svg><span class="sr">Try Find</span><input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Apps, files, commands, 12*7"></label>
+      <ul class="hits" id="hits" aria-live="polite"></ul>
+    </section>
+
+    <nav class="bar" aria-label="Demo tabs">
+      <button type="button" data-tab="claude" aria-label="Claude"><svg viewBox="0 0 16 16"><path d="M2 12a6.5 6.5 0 1 1 12 0M8 9l3-4"/></svg></button>
+      <button type="button" data-tab="github" aria-label="GitHub"><svg viewBox="0 0 16 16"><path d="M4 5v6M4 9c6 0 8-1 8-4M4 3.500a1.500 1.500 0 1 0 .01 0M12 3.500a1.500 1.500 0 1 0 .01 0M4 11a1.500 1.500 0 1 0 .01 0"/></svg></button>
+      <button type="button" data-tab="day" aria-label="Day"><svg viewBox="0 0 16 16"><path d="M2 4h12v10H2zM2 7h12M5 2v3M11 2v3"/></svg></button>
+      <button type="button" data-tab="music" aria-label="Music"><svg viewBox="0 0 16 16"><path d="M6 12V3l7-1.500v9M4 10.500a2 2 0 1 0 .01 0M11 9a2 2 0 1 0 .01 0"/></svg></button>
+      <button type="button" data-tab="clipboard" aria-label="Clipboard"><svg viewBox="0 0 16 16"><path d="M4 3h8v11H4zM6 1.500h4v3H6z"/></svg></button>
+      <button type="button" data-tab="shelf" aria-label="Shelf"><svg viewBox="0 0 16 16"><path d="M2 9l2-6h8l2 6v4H2zM2 9h4a2 2 0 0 0 4 0h4"/></svg></button>
+      <button type="button" data-tab="mac" aria-label="Mac"><svg viewBox="0 0 16 16"><path d="M3 4h10v7H3zM1 13h14"/></svg></button>
+      <button type="button" data-tab="find" aria-label="Find"><svg viewBox="0 0 16 16"><path d="M7 2.500a4.500 4.500 0 1 0 .01 0M10.500 10.500l3.500 3.500"/></svg></button>
+    </nav>
+  </div>
+</aside>
+<button class="reopen" type="button" hidden>Open SideSlab</button>
+
+<main id="main">
+  <section class="stage hero" data-show="claude">
+    <div>
+      <h1>It lives in the edge of your Mac.</h1>
+      <p class="lead">One swipe shows your agents, your builds and your day.</p>
+      <p class="actions"><a class="button" href="https://github.com/prathameshfuke/sideslab/releases/latest/download/SideSlab.dmg">Download for Mac</a><a class="button quiet" href="#film">Watch the film</a></p>
+      <p class="fine">Free and open source. Needs macOS 14 or later.</p>
+    </div>
+  </section>
+
+  <section class="stage" data-show="ask">
+    <div>
+      <h2>Answer your agents.</h2>
+      <p class="lead">Read the exact command, then allow or deny it without leaving your editor. SideSlab slides out by itself when an agent needs you.</p>
+    </div>
+  </section>
+
+  <section class="stage" data-show="github">
+    <div>
+      <h2>Push it.<br>Forget it.</h2>
+      <p class="lead">Every job, the step it’s on and the time left. You get an alert when it passes or fails, and a button to re-run what broke.</p>
+    </div>
+  </section>
+
+  <section class="stage" data-show="prs">
+    <div>
+      <h2>Pull requests, by what they need.</h2>
+      <p class="lead">Conflicts, reviews waiting for you and work that’s ready to merge, each in its own group.</p>
+    </div>
+  </section>
+
+  <section class="stage" data-show="day">
+    <div>
+      <h2>See what’s next.</h2>
+      <p class="lead">Your next meeting with a Join button, a focus timer, a quick note, and a switch that keeps your Mac awake.</p>
+    </div>
+  </section>
+
+  <section class="stage" data-show="music" id="small">
+    <div>
+      <h2 class="sr">Music, clipboard, shelf and Mac</h2>
+      <ul class="picks">
+        <li><button type="button" data-pick="music" aria-pressed="true">Music</button><p>Play, skip and seek in Spotify’s Mac app and Apple Music.</p></li>
+        <li><button type="button" data-pick="clipboard" aria-pressed="false">Clipboard</button><p>Text, links, colors, images and files you copied. Right-click to pin one.</p></li>
+        <li><button type="button" data-pick="shelf" aria-pressed="false">Shelf</button><p>Park files at the edge of the screen, then drag them out where you need them.</p></li>
+        <li><button type="button" data-pick="mac" aria-pressed="false">Mac</button><p>What your Mac is busy with, and a Stop button for every dev server.</p></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="stage" data-show="find">
+    <div>
+      <h2>Find anything.</h2>
+      <p class="lead">Apps, files, pull requests, sums and window moves. Try typing in the notch.</p>
+      <dl class="keys">
+        <div><dt><kbd>⌃⌥F</kbd></dt><dd>Search from any app</dd></div>
+        <div><dt><kbd>↩</kbd></dt><dd>Open, paste or run it</dd></div>
+        <div><dt><kbd>⌘K</kbd></dt><dd>See everything else it can do</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="wide" id="film">
+    <h2>See it in 48 seconds.</h2>
+    <video controls playsinline preload="none" poster="poster.jpg" width="1280" height="720" aria-label="SideSlab launch film, 48 seconds"><source src="film.mp4" type="video/mp4"></video>
+  </section>
+
+  <section class="wide install" id="install">
+    <div>
+      <h2>Install it.</h2>
+      <p class="lead">A native app of a few megabytes that uses about 30&nbsp;MB of memory. It keeps itself up to date.</p>
+      <p class="actions"><a class="button" href="https://github.com/prathameshfuke/sideslab/releases/latest/download/SideSlab.dmg">Download for Mac</a></p>
+    </div>
+    <ol>
+      <li>Open the file and drag SideSlab to Applications.</li>
+      <li>Open SideSlab. macOS says it can’t verify the app, so click <b>Done</b>.</li>
+      <li>In <b>System Settings, Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>.</li>
+      <li class="why">macOS asks because SideSlab isn’t registered with Apple’s paid developer program. <a href="https://github.com/prathameshfuke/sideslab">The code is public.</a></li>
+    </ol>
+    <div class="term">
+      <p>Prefer Terminal? This installs or updates it, and checks the download first.</p>
+      <div><code id="cmd" tabindex="0">curl -fsSL https://raw.githubusercontent.com/prathameshfuke/sideslab/main/install.sh | bash</code><button class="pill" type="button" id="copy">Copy</button></div>
+    </div>
+  </section>
+
+  <section class="wide private">
+    <h2>No account. No server. No tracking.</h2>
+    <ul>
+      <li>It contacts GitHub for your builds and updates, Spotify for cover art and frankfurter.dev for currency rates. Claude usage comes from Claude Code on your Mac.</li>
+      <li>Approvals, clipboard history and snippet keywords stay off until you turn them on.</li>
+      <li>Nothing is ever approved without your click.</li>
+    </ul>
+    <p><a href="https://github.com/prathameshfuke/sideslab#privacy">Read every detail on privacy</a></p>
+  </section>
+</main>
+
+<footer>
+  <p>The notch on this page is a demo. Everything in it is sample data.</p>
+  <p><a href="https://github.com/prathameshfuke/sideslab">Source code</a><a href="https://github.com/prathameshfuke/sideslab/releases">Releases</a><a href="https://github.com/prathameshfuke/sideslab#if-something-isnt-working">Help</a><a href="https://github.com/prathameshfuke/sideslab/blob/main/LICENSE">MIT license</a></p>
+</footer>
+</body>
+</html>
